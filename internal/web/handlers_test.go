@@ -419,3 +419,42 @@ func mustNotifID(t *testing.T, s *store.Store, full string) int64 {
 func itoa(v int64) string {
 	return strconv.FormatInt(v, 10)
 }
+
+func TestPublicSettingsMasksGitHubToken(t *testing.T) {
+	env := newEnv(t)
+	if err := env.st.SaveSettings(store.Settings{GitHubToken: "ghp_1234567890abcd", PollInterval: "5m"}); err != nil {
+		t.Fatal(err)
+	}
+	resp, body := env.do(t, "GET", "/api/settings/public", "")
+	if resp.StatusCode != 200 {
+		t.Fatalf("status=%d body=%s", resp.StatusCode, body)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(body), "ghp_1234567890abcd") {
+		t.Fatalf("公开设置不能回显 token 原文: %s", body)
+	}
+	if got["github_token_set"] != true {
+		t.Fatalf("token 已配置应返回 true: %v", got)
+	}
+	if hint, _ := got["github_token_hint"].(string); !strings.HasSuffix(hint, "abcd") {
+		t.Fatalf("hint 应以末四位结尾: %q", hint)
+	}
+}
+
+func TestPutGitHubTokenClears(t *testing.T) {
+	env := newEnv(t)
+	if err := env.st.SaveSettings(store.Settings{GitHubToken: "ghp_x"}); err != nil {
+		t.Fatal(err)
+	}
+	resp, body := env.do(t, "PUT", "/api/settings/github-token", `{"github_token":""}`)
+	if resp.StatusCode != 200 {
+		t.Fatalf("status=%d body=%s", resp.StatusCode, body)
+	}
+	st, err := env.st.GetSettings()
+	if err != nil || st.GitHubToken != "" {
+		t.Fatalf("清空后 token 应为空: %q %v", st.GitHubToken, err)
+	}
+}
