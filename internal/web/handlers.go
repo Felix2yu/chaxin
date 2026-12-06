@@ -84,6 +84,90 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// publicSettings 是给原生客户端的安全视图：绝不回显 GitHub Token 原文。
+type publicSettings struct {
+	GitHubTokenSet   bool   `json:"github_token_set"`
+	GitHubTokenHint  string `json:"github_token_hint"`
+	NotifyURL        string `json:"notify_url"`
+	PollInterval     string `json:"poll_interval"`
+	NotifyOnFirstRun bool   `json:"notify_on_first_run"`
+	MonitorNewStars  bool   `json:"monitor_new_stars"`
+	MaxNotifications int    `json:"max_notifications"`
+}
+
+func tokenHint(token string) string {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return ""
+	}
+	if len(token) <= 4 {
+		return "••••"
+	}
+	return "••••" + token[len(token)-4:]
+}
+
+func (s *Server) handleGetPublicSettings(w http.ResponseWriter, r *http.Request) {
+	st, err := s.store.GetSettings()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, publicSettings{
+		GitHubTokenSet:   strings.TrimSpace(st.GitHubToken) != "",
+		GitHubTokenHint:  tokenHint(st.GitHubToken),
+		NotifyURL:        st.NotifyURL,
+		PollInterval:     st.PollInterval,
+		NotifyOnFirstRun: st.NotifyOnFirstRun,
+		MonitorNewStars:  st.MonitorNewStars,
+		MaxNotifications: st.MaxNotifications,
+	})
+}
+
+// handlePutGitHubToken 只改 GitHub Token：读取完整设置后覆盖单个字段，避免全量 PUT
+// 让客户端必须回传其它敏感项（翻译 API Key 等）。
+func (s *Server) handlePutGitHubToken(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		GitHubToken string `json:"github_token"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, "无效的请求体: "+err.Error())
+		return
+	}
+	st, err := s.store.GetSettings()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	st.GitHubToken = strings.TrimSpace(body.GitHubToken)
+	if err := s.store.SaveSettings(st); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	verify := map[string]any{"token_valid": true}
+	if st.GitHubToken != "" {
+		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		defer cancel()
+		client, err := githubx.NewClient(st.GitHubToken, st.GitHubAPIBaseURL)
+		if err == nil {
+			username, err := client.VerifyToken(ctx)
+			if err != nil {
+				verify["token_valid"] = false
+				verify["token_error"] = err.Error()
+			} else {
+				verify["username"] = username
+			}
+		} else {
+			verify["token_valid"] = false
+			verify["token_error"] = err.Error()
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"github_token_set":  st.GitHubToken != "",
+		"github_token_hint": tokenHint(st.GitHubToken),
+		"verify":            verify,
+	})
+}
+
 func (s *Server) handleSyncStars(w http.ResponseWriter, r *http.Request) {
 	st, err := s.store.GetSettings()
 	if err != nil {

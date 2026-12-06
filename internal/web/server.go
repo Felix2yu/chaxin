@@ -52,6 +52,8 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/health", s.handleHealth)
 	m.HandleFunc("GET /api/settings", s.handleGetSettings)
 	m.HandleFunc("PUT /api/settings", s.handlePutSettings)
+	m.HandleFunc("GET /api/settings/public", s.handleGetPublicSettings)
+	m.HandleFunc("PUT /api/settings/github-token", s.handlePutGitHubToken)
 	m.HandleFunc("POST /api/repos/sync-stars", s.handleSyncStars)
 	m.HandleFunc("GET /api/repos/sync-stars/status", s.handleSyncStarsStatus)
 	m.HandleFunc("GET /api/repos", s.handleListRepos)
