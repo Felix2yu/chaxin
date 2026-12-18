@@ -1,6 +1,7 @@
 // 仓库管理：搜索 / 语言 / 监控状态筛选、批量监控、同步 Stars、添加 / 编辑 / 删除。
 
 import { api } from '../api.js';
+import { confirmDialog } from '../confirm.js';
 import { icon, escapeHtml, fmtShort, toast, debounce } from '../ui.js';
 
 const state = {
@@ -377,7 +378,14 @@ async function batch(monitored) {
 }
 
 async function removeRepo(id) {
-  if (!confirm('确定删除该仓库吗？（若已 Star 会同时在 GitHub 取消星标）')) return;
+  const confirmed = await confirmDialog({
+    title: '删除仓库',
+    message: '确定删除该仓库吗？（若已 Star 会同时在 GitHub 取消星标）',
+    confirmText: '删除',
+    cancelText: '取消',
+    danger: true,
+  });
+  if (!confirmed) return;
   try {
     await api.deleteRepo(id);
     state.selected.delete(id);

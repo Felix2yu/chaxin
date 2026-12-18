@@ -1,22 +1,27 @@
 // API 客户端：封装 /api 下的所有接口。与后端 REST 契约严格一致。
 
-async function request(path, options = {}) {
-  const res = await fetch('/api' + path, {
-    headers: { 'Content-Type': 'application/json' },
-    ...options,
-  });
-  if (!res.ok) {
-    let msg = `请求失败 (${res.status})`;
-    try {
-      const data = await res.json();
-      if (data && data.error) msg = data.error;
-    } catch (_) {
-      /* 忽略解析错误 */
+import { createHttpClient } from './http.js';
+
+const httpClient = createHttpClient({
+  baseUrl: '/api',
+  timeoutMs: 30_000,
+  credentials: 'same-origin',
+  headers: { 'Content-Type': 'application/json' },
+  resolveErrorMessage(ctx) {
+    if (
+      ctx.jsonOk &&
+      ctx.json &&
+      typeof ctx.json === 'object' &&
+      typeof ctx.json.error === 'string'
+    ) {
+      return ctx.json.error;
     }
-    throw new Error(msg);
-  }
-  if (res.status === 204) return undefined;
-  return res.json();
+    return `请求失败 (${ctx.status})`;
+  },
+});
+
+async function request(path, options = {}) {
+  return httpClient.request(path, options);
 }
 
 export const api = {
@@ -91,5 +96,6 @@ export const api = {
   restore: (b) =>
     request('/restore', { method: 'POST', body: JSON.stringify(b) }),
 
-  runMonitor: () => request('/monitor/run', { method: 'POST' }),
+  runMonitor: () =>
+    request('/monitor/run', { method: 'POST', timeoutMs: 180_000 }),
 };
