@@ -34,7 +34,7 @@ func New(url string) (*Notifier, error) {
 	// 验证 URL 是否有效
 	client := apprise.New()
 	if err := client.Add(url); err != nil {
-		return nil, fmt.Errorf("解析通知 url 失败: %w", err)
+		return nil, fmt.Errorf("通知地址无法解析，请检查 URL 格式")
 	}
 	return &Notifier{url: url}, nil
 }

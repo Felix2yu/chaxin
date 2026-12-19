@@ -62,7 +62,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	var in store.Settings
 	if err := decodeJSON(r, &in); err != nil {
-		writeErr(w, http.StatusBadRequest, "无效的请求体: "+err.Error())
+		writeErr(w, http.StatusBadRequest, "请求体不是合法 JSON")
 		return
 	}
 	if err := s.store.SaveSettings(in); err != nil {
@@ -142,7 +142,7 @@ func (s *Server) handlePutGitHubToken(w http.ResponseWriter, r *http.Request) {
 		GitHubToken string `json:"github_token"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
-		writeErr(w, http.StatusBadRequest, "无效的请求体: "+err.Error())
+		writeErr(w, http.StatusBadRequest, "请求体不是合法 JSON")
 		return
 	}
 	st, err := s.store.GetSettings()
@@ -383,7 +383,7 @@ func (s *Server) handleAddRepo(w http.ResponseWriter, r *http.Request) {
 
 	info, err := client.RepoInfo(ctx, parts[0], parts[1])
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, "无法获取仓库信息: "+err.Error())
+		writeErr(w, http.StatusBadRequest, "无法获取仓库信息，请检查仓库名与网络")
 		return
 	}
 	starred, err := client.IsStarred(ctx, info.Owner, info.Name)
@@ -636,7 +636,7 @@ func (s *Server) handleTranslate(w http.ResponseWriter, r *http.Request) {
 		Engine     string `json:"engine"`
 	}
 	if err := decodeJSON(r, &in); err != nil {
-		writeErr(w, http.StatusBadRequest, "无效的请求体: "+err.Error())
+		writeErr(w, http.StatusBadRequest, "请求体不是合法 JSON")
 		return
 	}
 	if strings.TrimSpace(in.Text) == "" {
@@ -721,7 +721,7 @@ func (s *Server) handleBackup(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 	var in Backup
 	if err := decodeJSON(r, &in); err != nil {
-		writeErr(w, http.StatusBadRequest, "无效的备份数据: "+err.Error())
+		writeErr(w, http.StatusBadRequest, "备份数据不是合法 JSON")
 		return
 	}
 	if in.Version < 1 {

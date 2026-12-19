@@ -16,8 +16,8 @@ COPY --chmod=755 bin/chaxin /app/chaxin
 
 RUN mkdir -p /app/data
 
-ENV DATA_DIR=/app/data \
-    LISTEN_ADDR=:8080 \
+ENV CHAXIN_DATA_DIR=/app/data \
+    CHAXIN_LISTEN_ADDR=:8080 \
     APP_DATA_DIR=/app/data
 
 VOLUME ["/app/data"]

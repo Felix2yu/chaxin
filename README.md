@@ -85,22 +85,25 @@ docker compose up -d --build
 docker exec chaxin /app/chaxin backup > chaxin-$(date +%F).db
 ```
 
-恢复时把备份文件放回数据目录（`DATA_DIR`，容器内默认 `/app/data` 下的 `chaxin.db`）重启容器即可。镜像里的二进制在 `/app/chaxin`，而 `/app` 不在 `PATH` 上，所以 `docker exec` 要写绝对路径。该命令也是 [docker-db-auto-backup](https://github.com/Felix2yu/docker-db-auto-backup) 经 `docker exec` 自动备份的入口（见 `docker-compose.yml` 的 `BACKUP_SQLITE_CMD`）。注意与设置里的「配置备份」（HTTP `/api/backup`）不同：前者导出完整 SQLite 数据库文件，后者只导出配置与仓库列表的 JSON、用于在应用实例间迁移。
+恢复时把备份文件放回数据目录（`CHAXIN_DATA_DIR`，容器内默认 `/app/data` 下的 `chaxin.db`）重启容器即可。镜像里的二进制在 `/app/chaxin`，而 `/app` 不在 `PATH` 上，所以 `docker exec` 要写绝对路径。该命令也是 [docker-db-auto-backup](https://github.com/Felix2yu/docker-db-auto-backup) 经 `docker exec` 自动备份的入口（见 `docker-compose.yml` 的 `BACKUP_SQLITE_CMD`）。注意与设置里的「配置备份」（HTTP `/api/backup`）不同：前者导出完整 SQLite 数据库文件，后者只导出配置与仓库列表的 JSON、用于在应用实例间迁移。
 
 ## 环境变量
 
 首次启动时，以下环境变量会作为数据库默认值写入（**仅在数据库尚无该值时生效**，之后以 Web 设置页为准）。
 
+> 环境变量统一使用 `CHAXIN_` 前缀；无前缀旧名称（`DATA_DIR`、`GITHUB_TOKEN` 等）仍作为兼容回退读取，新部署请使用新名称。备份子命令同样读取 `CHAXIN_DATA_DIR`（回退 `DATA_DIR`）。
+
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `DATA_DIR` | `/app/data` | 数据目录（SQLite 存放于此，容器内挂载卷） |
-| `LISTEN_ADDR` | `:8080` | HTTP 监听地址 |
-| `LOG_LEVEL` | `info` | 日志级别：`debug` / `info` / `warn` / `error` |
-| `GITHUB_TOKEN` | - | 首次启动默认的 GitHub PAT |
-| `NOTIFY_URL` | - | 首次启动默认的通知 URL |
-| `POLL_INTERVAL` | - | 轮询间隔，如 `5m`、`30m`、`1h` |
-| `NOTIFY_ON_FIRST_RUN` | - | 是否在首次监控时通知历史最新版（`true`/`1`） |
-| `GITHUB_API_BASE_URL` | - | GitHub Enterprise 的 API Base URL（默认官方 `https://api.github.com/`） |
+| `CHAXIN_DATA_DIR` | `/app/data` | 数据目录（SQLite 存放于此，容器内挂载卷） |
+| `CHAXIN_LISTEN_ADDR` | `:8080` | HTTP 监听地址 |
+| `CHAXIN_LOG_LEVEL` | `info` | 日志级别：`debug` / `info` / `warn` / `error` |
+| `CHAXIN_GITHUB_TOKEN` | - | 首次启动默认的 GitHub PAT |
+| `CHAXIN_NOTIFY_URL` | - | 首次启动默认的通知 URL |
+| `CHAXIN_POLL_INTERVAL` | - | 轮询间隔，如 `5m`、`30m`、`1h` |
+| `CHAXIN_NOTIFY_ON_FIRST_RUN` | - | 是否在首次监控时通知历史最新版（`true`/`1`） |
+| `CHAXIN_MONITOR_NEW_STARS` | - | 是否监控新星标（`true`/`1`） |
+| `CHAXIN_GITHUB_API_BASE_URL` | - | GitHub Enterprise 的 API Base URL（默认官方 `https://api.github.com/`） |
 
 ## REST API
 
@@ -133,7 +136,7 @@ docker exec chaxin /app/chaxin backup > chaxin-$(date +%F).db
 make build
 
 # 2. 启动（:8080 同时托管前端与 API）
-DATA_DIR=./data LISTEN_ADDR=:8080 ./bin/chaxin
+CHAXIN_DATA_DIR=./data CHAXIN_LISTEN_ADDR=:8080 ./bin/chaxin
 ```
 
 访问 <http://localhost:8080>。前端源码位于 `web/`（`index.html` / `styles.css` / `js/`），修改后重新执行 `bash web/build.sh` 再启动即可生效。也可直接用 `make dev` 一键构建并运行。

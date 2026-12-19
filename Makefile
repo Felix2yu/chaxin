@@ -5,7 +5,7 @@
 
 # 开发：构建前端 + 启动后端（:8080）
 dev: build
-	DATA_DIR=./data LISTEN_ADDR=:8080 ./bin/chaxin
+	CHAXIN_DATA_DIR=./data CHAXIN_LISTEN_ADDR=:8080 ./bin/chaxin
 
 # 构建：先构建前端静态资源，再编译后端到 bin/
 build:
@@ -14,7 +14,7 @@ build:
 
 # 本地运行（先构建）
 run: build
-	DATA_DIR=./data LISTEN_ADDR=:8080 ./bin/chaxin
+	CHAXIN_DATA_DIR=./data CHAXIN_LISTEN_ADDR=:8080 ./bin/chaxin
 
 test:
 	go test ./...

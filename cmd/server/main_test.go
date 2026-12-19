@@ -118,3 +118,16 @@ func TestRunBackupMissingDBFailsAndDoesNotCreate(t *testing.T) {
 		t.Fatalf("backup 不应创建数据目录, stat err=%v", err)
 	}
 }
+
+func TestEnvPrefixedTakesPrecedence(t *testing.T) {
+	t.Setenv("CHAXIN_DATA_DIR", "/tmp/prefixed")
+	t.Setenv("DATA_DIR", "/tmp/legacy")
+	if got := envOr("DATA_DIR", "/app/data"); got != "/tmp/prefixed" {
+		t.Fatalf("前缀变量应优先, got %q", got)
+	}
+	t.Setenv("CHAXIN_GITHUB_TOKEN", "p-token")
+	t.Setenv("GITHUB_TOKEN", "l-token")
+	if got := envValue("GITHUB_TOKEN"); got != "p-token" {
+		t.Fatalf("前缀变量应优先, got %q", got)
+	}
+}

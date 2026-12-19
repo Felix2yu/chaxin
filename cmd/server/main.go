@@ -29,7 +29,7 @@ func main() {
 		return
 	}
 
-	level := parseLogLevel(os.Getenv("LOG_LEVEL"))
+	level := parseLogLevel(envValue("LOG_LEVEL"))
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: level}))
 
 	dataDir := envOr("DATA_DIR", "/app/data")
@@ -116,15 +116,15 @@ func parseLogLevel(s string) slog.Level {
 // applyEnvDefaults 将环境变量作为首次启动的默认配置写入数据库（不覆盖已有值）。
 func applyEnvDefaults(st *store.Store) error {
 	defaults := map[string]string{
-		store.KeyGitHubToken:      os.Getenv("GITHUB_TOKEN"),
-		store.KeyNotifyURL:        os.Getenv("NOTIFY_URL"),
-		store.KeyPollInterval:     os.Getenv("POLL_INTERVAL"),
-		store.KeyGitHubAPIBaseURL: os.Getenv("GITHUB_API_BASE_URL"),
+		store.KeyGitHubToken:      envValue("GITHUB_TOKEN"),
+		store.KeyNotifyURL:        envValue("NOTIFY_URL"),
+		store.KeyPollInterval:     envValue("POLL_INTERVAL"),
+		store.KeyGitHubAPIBaseURL: envValue("GITHUB_API_BASE_URL"),
 	}
-	if v := os.Getenv("NOTIFY_ON_FIRST_RUN"); v == "1" || v == "true" {
+	if v := envValue("NOTIFY_ON_FIRST_RUN"); v == "1" || v == "true" {
 		defaults[store.KeyNotifyFirstRun] = "1"
 	}
-	if v := os.Getenv("MONITOR_NEW_STARS"); v == "1" || v == "true" {
+	if v := envValue("MONITOR_NEW_STARS"); v == "1" || v == "true" {
 		defaults[store.KeyMonitorNewStars] = "1"
 	}
 	for k, v := range defaults {
@@ -144,8 +144,16 @@ func applyEnvDefaults(st *store.Store) error {
 	return nil
 }
 
+// envValue 读取环境变量：优先 CHAXIN_<KEY>，兼容无前缀旧名称 <KEY>。
+func envValue(key string) string {
+	if v := os.Getenv("CHAXIN_" + key); v != "" {
+		return v
+	}
+	return os.Getenv(key)
+}
+
 func envOr(key, def string) string {
-	if v := os.Getenv(key); v != "" {
+	if v := envValue(key); v != "" {
 		return v
 	}
 	return def
