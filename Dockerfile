@@ -25,7 +25,7 @@ VOLUME ["/app/data"]
 EXPOSE 8080
 
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-    CMD wget -qO- http://127.0.0.1:8080/api/health || exit 1
+    CMD wget -qO- http://127.0.0.1:8080/healthz || exit 1
 
 # ENTRYPOINT 由基镜提供（PUID/PGID 降权），这里只给服务命令
 CMD ["/app/chaxin"]
