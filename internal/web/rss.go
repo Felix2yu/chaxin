@@ -43,7 +43,7 @@ type channel struct {
 func (s *Server) handleFeed(w http.ResponseWriter, r *http.Request) {
 	repos, err := s.store.ListRepos(store.RepoFilter{})
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeInternalErr(w, err)
 		return
 	}
 

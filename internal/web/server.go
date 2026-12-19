@@ -49,6 +49,8 @@ func NewServer(st *store.Store, mon *monitor.Monitor, logger *slog.Logger) *Serv
 
 func (s *Server) routes() {
 	m := s.mux
+	// /healthz 是跨仓库统一探活入口（见 .github/docs/api-contract.md），/api/health 保留为别名。
+	m.HandleFunc("GET /healthz", s.handleHealth)
 	m.HandleFunc("GET /api/health", s.handleHealth)
 	m.HandleFunc("GET /api/settings", s.handleGetSettings)
 	m.HandleFunc("PUT /api/settings", s.handlePutSettings)

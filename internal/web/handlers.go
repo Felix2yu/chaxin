@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -25,6 +26,17 @@ func writeErr(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
 }
 
+// writeInternalErr 记录内部错误原文，对外只回通用文案，避免把上游 / 数据库细节带给前端。
+func writeInternalErr(w http.ResponseWriter, err error) {
+	log.Printf("[web] internal error: %v", err)
+	writeErr(w, http.StatusInternalServerError, "服务器内部错误，请稍后重试")
+}
+
+func writeBadGatewayErr(w http.ResponseWriter, err error) {
+	log.Printf("[web] upstream error: %v", err)
+	writeErr(w, http.StatusBadGateway, "上游服务暂不可用，请稍后重试")
+}
+
 func decodeJSON(r *http.Request, v any) error {
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
@@ -41,7 +53,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	st, err := s.store.GetSettings()
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeInternalErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, st)
@@ -54,7 +66,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.store.SaveSettings(in); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeInternalErr(w, err)
 		return
 	}
 
@@ -109,7 +121,7 @@ func tokenHint(token string) string {
 func (s *Server) handleGetPublicSettings(w http.ResponseWriter, r *http.Request) {
 	st, err := s.store.GetSettings()
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeInternalErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, publicSettings{
@@ -135,12 +147,12 @@ func (s *Server) handlePutGitHubToken(w http.ResponseWriter, r *http.Request) {
 	}
 	st, err := s.store.GetSettings()
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeInternalErr(w, err)
 		return
 	}
 	st.GitHubToken = strings.TrimSpace(body.GitHubToken)
 	if err := s.store.SaveSettings(st); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeInternalErr(w, err)
 		return
 	}
 	verify := map[string]any{"token_valid": true}
@@ -171,7 +183,7 @@ func (s *Server) handlePutGitHubToken(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSyncStars(w http.ResponseWriter, r *http.Request) {
 	st, err := s.store.GetSettings()
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeInternalErr(w, err)
 		return
 	}
 	if st.GitHubToken == "" {
@@ -307,7 +319,7 @@ func (s *Server) handleBatchMonitor(w http.ResponseWriter, r *http.Request) {
 	}
 	updated, err := s.store.SetReposMonitored(in.IDs, *in.Monitored)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeInternalErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"updated": updated, "monitored": *in.Monitored})
@@ -329,7 +341,7 @@ func (s *Server) handleListRepos(w http.ResponseWriter, r *http.Request) {
 	}
 	repos, err := s.store.ListRepos(f)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeInternalErr(w, err)
 		return
 	}
 	if repos == nil {
@@ -353,7 +365,7 @@ func (s *Server) handleAddRepo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if exists, err := s.store.RepoExists(in.FullName); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeInternalErr(w, err)
 		return
 	} else if exists {
 		writeErr(w, http.StatusConflict, "该仓库已存在")
@@ -363,7 +375,7 @@ func (s *Server) handleAddRepo(w http.ResponseWriter, r *http.Request) {
 	st, _ := s.store.GetSettings()
 	client, err := githubx.NewClient(st.GitHubToken, st.GitHubAPIBaseURL)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeInternalErr(w, err)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
@@ -376,7 +388,7 @@ func (s *Server) handleAddRepo(w http.ResponseWriter, r *http.Request) {
 	}
 	starred, err := client.IsStarred(ctx, info.Owner, info.Name)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "无法确认仓库 Star 状态: "+err.Error())
+		writeInternalErr(w, fmt.Errorf("无法确认仓库 Star 状态: %w", err))
 		return
 	}
 	source := store.SourceManual
@@ -394,7 +406,7 @@ func (s *Server) handleAddRepo(w http.ResponseWriter, r *http.Request) {
 		Stargazers:  info.Stargazers,
 		HTMLURL:     info.HTMLURL,
 	}, source, pinned); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeInternalErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]string{"full_name": info.FullName})
@@ -425,19 +437,19 @@ func (s *Server) handlePatchRepo(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.Monitored != nil {
 		if err := s.store.SetRepoMonitored(id, *in.Monitored); err != nil {
-			writeErr(w, http.StatusInternalServerError, err.Error())
+			writeInternalErr(w, err)
 			return
 		}
 	}
 	if in.IgnorePattern != nil {
 		if err := s.store.SetRepoIgnorePattern(id, *in.IgnorePattern); err != nil {
-			writeErr(w, http.StatusInternalServerError, err.Error())
+			writeInternalErr(w, err)
 			return
 		}
 	}
 	if in.TrackTags != nil {
 		if err := s.store.SetRepoTracksTags(id, *in.TrackTags); err != nil {
-			writeErr(w, http.StatusInternalServerError, err.Error())
+			writeInternalErr(w, err)
 			return
 		}
 	}
@@ -459,7 +471,7 @@ func (s *Server) handleDeleteRepo(w http.ResponseWriter, r *http.Request) {
 	// 同时在 GitHub 上取消星标
 	st, err := s.store.GetSettings()
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeInternalErr(w, err)
 		return
 	}
 	parts := strings.SplitN(repo.FullName, "/", 2)
@@ -470,18 +482,18 @@ func (s *Server) handleDeleteRepo(w http.ResponseWriter, r *http.Request) {
 	if st.GitHubToken != "" {
 		client, err := githubx.NewClient(st.GitHubToken, st.GitHubAPIBaseURL)
 		if err != nil {
-			writeErr(w, http.StatusInternalServerError, err.Error())
+			writeInternalErr(w, err)
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer cancel()
 		if err := client.Unstar(ctx, parts[0], parts[1]); err != nil {
-			writeErr(w, http.StatusBadGateway, "取消星标失败: "+err.Error())
+			writeBadGatewayErr(w, fmt.Errorf("取消星标失败: %w", err))
 			return
 		}
 	}
 	if err := s.store.DeleteRepo(id); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeInternalErr(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -505,7 +517,7 @@ func (s *Server) handleListNotifications(w http.ResponseWriter, r *http.Request)
 	f := store.NotificationFilter{Limit: limit, Query: q.Get("query"), Status: q.Get("status")}
 	items, err := s.store.ListNotifications(f)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeInternalErr(w, err)
 		return
 	}
 	views := make([]notificationView, 0, len(items))
@@ -528,7 +540,7 @@ func (s *Server) handleRetryNotification(w http.ResponseWriter, r *http.Request)
 	}
 	items, err := s.store.ListNotifications(store.NotificationFilter{Limit: 1})
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeInternalErr(w, err)
 		return
 	}
 	var target *store.Notification
@@ -549,7 +561,7 @@ func (s *Server) handleRetryNotification(w http.ResponseWriter, r *http.Request)
 
 	st, err := s.store.GetSettings()
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeInternalErr(w, err)
 		return
 	}
 	if st.NotifyURL == "" {
@@ -572,11 +584,11 @@ func (s *Server) handleRetryNotification(w http.ResponseWriter, r *http.Request)
 		msg += fmt.Sprintf("\n\n更新日志:\n%s", body)
 	}
 	if err := n.Send(title, msg); err != nil {
-		writeErr(w, http.StatusInternalServerError, "重发失败: "+err.Error())
+		writeInternalErr(w, fmt.Errorf("重发失败: %w", err))
 		return
 	}
 	if err := s.store.MarkNotificationSent(id); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeInternalErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "sent"})
@@ -597,7 +609,7 @@ func (s *Server) handleTestNotification(w http.ResponseWriter, r *http.Request) 
 
 	st, err := s.store.GetSettings()
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeInternalErr(w, err)
 		return
 	}
 	if st.NotifyURL == "" {
@@ -610,7 +622,7 @@ func (s *Server) handleTestNotification(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if err := n.Send(in.Title, in.Message); err != nil {
-		writeErr(w, http.StatusInternalServerError, "发送失败: "+err.Error())
+		writeInternalErr(w, fmt.Errorf("发送失败: %w", err))
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "sent"})
@@ -634,7 +646,7 @@ func (s *Server) handleTranslate(w http.ResponseWriter, r *http.Request) {
 
 	st, err := s.store.GetSettings()
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeInternalErr(w, err)
 		return
 	}
 	engine := in.Engine
@@ -661,7 +673,7 @@ func (s *Server) handleTranslate(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	res, err := translate.Prepare(ctx, cfg, translate.Clean(in.Text))
 	if err != nil {
-		writeErr(w, http.StatusBadGateway, "翻译失败: "+err.Error())
+		writeBadGatewayErr(w, fmt.Errorf("翻译失败: %w", err))
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -676,7 +688,7 @@ func (s *Server) handleRunMonitor(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
 	defer cancel()
 	if err := s.monitor.CheckAll(ctx); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeInternalErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "done"})
@@ -692,12 +704,12 @@ type Backup struct {
 func (s *Server) handleBackup(w http.ResponseWriter, r *http.Request) {
 	st, err := s.store.GetSettings()
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeInternalErr(w, err)
 		return
 	}
 	repos, err := s.store.ListRepos(store.RepoFilter{})
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeInternalErr(w, err)
 		return
 	}
 	if repos == nil {
@@ -717,7 +729,7 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.store.Restore(in.Settings, in.Repos); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeInternalErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "restored"})
