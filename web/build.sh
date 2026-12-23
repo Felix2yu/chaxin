@@ -30,6 +30,12 @@ cp "$WEB/styles.css" "$DEST/styles.css"
 cp "$WEB/manifest.webmanifest" "$DEST/manifest.webmanifest"
 cp -r "$WEB/js" "$DEST/js"
 
+# SW 预缓存清单必须覆盖全部 JS 模块，否则离线打开会出现白屏（漏一项即断链）
+while IFS= read -r f; do
+  rel="${f#"$WEB"/}"
+  grep -q "'/$rel'" "$WEB/sw.js" || die "web/sw.js 的 PRECACHE_ASSETS 缺少 /$rel"
+done < <(find "$WEB/js" -type f -name '*.js' | sort)
+
 # 图标契约（见 PWA.md）：统一放在站点根，URL 为 /icon-192.png 等
 cp "$WEB"/icons/*.png "$DEST"/
 cp "$WEB"/icons/*.ico "$DEST"/
