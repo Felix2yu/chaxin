@@ -5,7 +5,7 @@ go 1.27
 require (
 	github.com/google/go-github/v89 v89.0.0
 	github.com/unraid/apprise-go v0.4.1
-	github.com/yuin/goldmark v1.8.7
+	github.com/yuin/goldmark v1.8.8
 	modernc.org/sqlite v1.64.0
 )
 
