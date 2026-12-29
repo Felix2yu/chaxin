@@ -10,6 +10,7 @@ import (
 
 	"github.com/Felix2yu/chaxin/internal/monitor"
 	"github.com/Felix2yu/chaxin/internal/store"
+	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 type Server struct {
@@ -17,6 +18,15 @@ type Server struct {
 	monitor *monitor.Monitor
 	logger  *slog.Logger
 	mux     *http.ServeMux
+
+	// token / writeToken 是 API 与 MCP 的访问令牌（CHAXIN_TOKEN / CHAXIN_WRITE_TOKEN）。
+	// token 为空时只读接口不鉴权；writeToken 为空时写接口沿用 token（单令牌模式）。
+	token      string
+	writeToken string
+
+	// mcpFull / mcpReadOnly 是两个预构建的 MCP 服务：读写令牌命中后者仅暴露只读工具。
+	mcpFull     *sdkmcp.Server
+	mcpReadOnly *sdkmcp.Server
 
 	syncMu sync.Mutex
 	sync   *SyncState
@@ -43,8 +53,18 @@ func NewServer(st *store.Store, mon *monitor.Monitor, logger *slog.Logger) *Serv
 		logger:  logger,
 		mux:     http.NewServeMux(),
 	}
+	s.mcpFull = newMCPServer(s, true)
+	s.mcpReadOnly = newMCPServer(s, false)
 	s.routes()
 	return s
+}
+
+// SetAuthTokens 设置 API 与 MCP 的访问令牌。token 用于只读访问，
+// writeToken 用于写操作；writeToken 为空时写操作沿用 token（单令牌模式）。
+// 两者都为空表示不鉴权（默认，与既有行为一致）。
+func (s *Server) SetAuthTokens(token, writeToken string) {
+	s.token = token
+	s.writeToken = writeToken
 }
 
 func (s *Server) routes() {
@@ -76,13 +96,22 @@ func (s *Server) routes() {
 	// 交给 http.FileServer 会落到 text/plain，浏览器可能拒绝解析。
 	m.HandleFunc("GET /manifest.webmanifest", s.handleManifest)
 	m.HandleFunc("GET /sw.js", s.handleServiceWorker)
+	// MCP Streamable HTTP 端点：GET/POST/DELETE 同路径，按方法注册避免与 "/" 冲突。
+	mcpHTTP := s.mcpHTTPHandler()
+	for _, method := range []string{"GET", "POST", "DELETE"} {
+		m.Handle(method+" /mcp", mcpHTTP)
+	}
 	m.HandleFunc("/", s.handleStatic)
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
-	s.mux.ServeHTTP(sw, r)
+	if ok, code, msg := s.authorize(r); !ok {
+		writeErr(sw, code, msg)
+	} else {
+		s.mux.ServeHTTP(sw, r)
+	}
 	s.logger.Info("http", "method", r.Method, "path", r.URL.Path,
 		"status", sw.status, "duration", time.Since(start).Round(time.Millisecond))
 }

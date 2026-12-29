@@ -104,6 +104,40 @@ docker exec chaxin /app/chaxin backup > chaxin-$(date +%F).db
 | `CHAXIN_NOTIFY_ON_FIRST_RUN` | - | 是否在首次监控时通知历史最新版（`true`/`1`） |
 | `CHAXIN_MONITOR_NEW_STARS` | - | 是否监控新星标（`true`/`1`） |
 | `CHAXIN_GITHUB_API_BASE_URL` | - | GitHub Enterprise 的 API Base URL（默认官方 `https://api.github.com/`） |
+| `CHAXIN_TOKEN` | - | 访问令牌（只读）：设置后 `/api/*`（`/api/health` 除外）与 `/mcp` 需携带 `Authorization: Bearer <token>`、`X-Auth-Token` 或 `?token=`；留空不鉴权 |
+| `CHAXIN_WRITE_TOKEN` | - | 读写令牌：设置后写接口（`POST`/`PUT`/`PATCH`/`DELETE`）与 MCP 写工具只认此令牌，`CHAXIN_TOKEN` 降为只读；两者都留空不鉴权；只设写令牌时读接口也用它 |
+
+## MCP 接入
+
+服务在 `/mcp` 暴露 MCP 的 Streamable HTTP 端点（Stateless、JSON 响应），可让 AI 客户端查询/管理仓库监控、查看发布与通知、调用翻译。
+
+鉴权与 REST 共用 `CHAXIN_TOKEN` / `CHAXIN_WRITE_TOKEN`：`/healthz`、`/api/health`、`/feed`、`/rss` 与页面保持开放；`/api/*` 与 `/mcp` 受令牌保护。
+
+```json
+{
+  "mcpServers": {
+    "chaxin": {
+      "type": "http",
+      "url": "http://localhost:8080/mcp",
+      "headers": { "Authorization": "Bearer <CHAXIN_TOKEN 或 CHAXIN_WRITE_TOKEN>" }
+    }
+  }
+}
+```
+
+**只读工具（5 个，只读令牌可见）**
+
+| 工具 | 说明 |
+| --- | --- |
+| `repos_list` | 仓库列表，支持 `query`、`language`、`monitored` 筛选 |
+| `releases_latest` | 被监控仓库最新版本与更新日志（按发布时间倒序，`limit` 默认 30 最大 200） |
+| `notifications_list` | 通知记录，支持 `limit`（最大 500）、`query`、`status=sent/failed` |
+| `translate_text` | 按设置里的翻译引擎翻译文本，可覆盖 `engine` 与 `target_lang` |
+| `settings_get` | 读取设置，GitHub Token / 通知 URL / 翻译 API Key 脱敏为是否已配置与末位提示 |
+
+**写工具（6 个，仅读写令牌可见；均需 `confirm=true` 才执行，否则返回 `dryRun` 预览）**：`repo_add`、`repo_update`、`repo_remove`、`repos_sync_stars`、`monitor_run`、`notification_retry`。
+
+**资源**：`chaxin://repos/monitored`（受监控仓库与最新版本清单）、`chaxin://notifications/failed`（最近 100 条失败通知）。**提示词**：`whats_new`（最近 N 天发布汇总，参数 `days` 可选）、`add_release_watch`（为新仓库建立监控，参数 `repo`）。
 
 ## REST API
 

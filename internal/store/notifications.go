@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"strings"
 	"time"
 )
@@ -79,6 +80,26 @@ func (s *Store) ListNotifications(f NotificationFilter) ([]Notification, error) 
 		out = append(out, n)
 	}
 	return out, rows.Err()
+}
+
+// GetNotificationByID 按 ID 取一条通知记录；不存在时返回 sql.ErrNoRows。
+func (s *Store) GetNotificationByID(id int64) (Notification, error) {
+	var n Notification
+	var released, sent string
+	err := s.db.QueryRow(`SELECT id, repo_id, full_name, tag, COALESCE(release_url,''),
+		COALESCE(release_body,''), COALESCE(release_body_translated,''), COALESCE(released_at,''), sent_at, status, COALESCE(error,'')
+		FROM notifications WHERE id = ?`, id).Scan(
+		&n.ID, &n.RepoID, &n.FullName, &n.Tag, &n.ReleaseURL,
+		&n.ReleaseBody, &n.ReleaseBodyTranslated, &released, &sent, &n.Status, &n.Error)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return Notification{}, sql.ErrNoRows
+		}
+		return Notification{}, err
+	}
+	n.ReleasedAt = parseTime(released)
+	n.SentAt = parseTime(sent)
+	return n, nil
 }
 
 func (s *Store) CountNotifications() (int, error) {

@@ -49,6 +49,20 @@ func main() {
 
 	mon := monitor.New(st, logger)
 	srv := web.NewServer(st, mon, logger)
+	// 访问令牌属于基础设施配置，不落库：CHAXIN_TOKEN 只读，CHAXIN_WRITE_TOKEN 读写；
+	// 未设读写专用令牌时写操作沿用只读令牌（单令牌模式）；都未设时不鉴权。
+	token := envValue("TOKEN")
+	writeToken := envValue("WRITE_TOKEN")
+	srv.SetAuthTokens(token, writeToken)
+	switch {
+	case token == "" && writeToken == "":
+		logger.Warn("未设置 CHAXIN_TOKEN，API 与 MCP 不做任何鉴权——请勿直接暴露到公网")
+	case token != "" && writeToken == "":
+		logger.Info("API 与 MCP 已启用单令牌鉴权（CHAXIN_TOKEN）")
+	default:
+		logger.Info("API 与 MCP 已启用读写分离鉴权",
+			"read_token_set", token != "", "write_token_set", writeToken != "")
+	}
 
 	httpSrv := &http.Server{
 		Addr:              addr,
