@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Config 翻译引擎配置（来自 Settings 的 translate_* 字段）。
@@ -157,7 +158,7 @@ func translateDLX(ctx context.Context, cfg Config, text string) (string, error) 
 		Code int    `json:"code"`
 		Data string `json:"data"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxUpstreamResponseBytes)).Decode(&out); err != nil {
 		return "", fmt.Errorf("解析 DLX 响应失败: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK || out.Code != http.StatusOK {
@@ -193,7 +194,7 @@ func translateBingEndpoint(ctx context.Context, cfg Config, text, endpoint strin
 			Text string `json:"text"`
 		} `json:"translations"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxUpstreamResponseBytes)).Decode(&out); err != nil {
 		return "", fmt.Errorf("解析必应响应失败: %w", err)
 	}
 	if len(out) == 0 || len(out[0].Translations) == 0 || strings.TrimSpace(out[0].Translations[0].Text) == "" {
@@ -240,7 +241,7 @@ func translateGoogleEndpoint(ctx context.Context, cfg Config, text, endpoint str
 		return "", fmt.Errorf("Google 翻译失败 (HTTP %d)", resp.StatusCode) //nolint:staticcheck // ST1005：Google 是专有名词，小写会失真
 	}
 	var out []any
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxUpstreamResponseBytes)).Decode(&out); err != nil {
 		return "", fmt.Errorf("解析 Google 响应失败: %w", err)
 	}
 	var parts []string
@@ -317,7 +318,7 @@ func youdaoOne(ctx context.Context, cfg Config, text, endpoint string) (string, 
 		ErrorCode   string   `json:"errorCode"`
 		Translation []string `json:"translation"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxUpstreamResponseBytes)).Decode(&out); err != nil {
 		return "", fmt.Errorf("解析有道响应失败: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK || out.ErrorCode != "0" {
@@ -329,37 +330,28 @@ func youdaoOne(ctx context.Context, cfg Config, text, endpoint string) (string, 
 	return out.Translation[0], nil
 }
 
-// splitChunks 将文本按行切分为每段不超过 max 个字符（rune）的块。
-// 保留原换行符，确保拼接后行结构不变；单行超长时按字符硬切。
+// maxUpstreamResponseBytes 单次上游翻译响应的读取上限，防止异常大响应打爆内存。
+const maxUpstreamResponseBytes = 4 << 20
+
+// splitChunks 将文本按字符切分为每段不超过 max 个字符（rune）的块。
+// 直接按 UTF-8 字节偏移切片，避免逐行转换为 []rune 的分配。
 func splitChunks(text string, max int) []string {
-	lines := strings.SplitAfter(text, "\n")
-	var chunks []string
-	var cur []rune
-	flush := func() {
-		if len(cur) > 0 {
-			chunks = append(chunks, string(cur))
-			cur = nil
-		}
+	if max <= 0 || text == "" {
+		return []string{text}
 	}
-	for _, ln := range lines {
-		runes := []rune(ln)
-		for len(runes) > 0 {
-			take := max - len(cur)
-			if take > len(runes) {
-				take = len(runes)
-			}
-			if take <= 0 {
-				flush()
-				continue
-			}
-			cur = append(cur, runes[:take]...)
-			runes = runes[take:]
-			if len(cur) >= max {
-				flush()
-			}
+	chunks := make([]string, 0, utf8.RuneCountInString(text)/max+1)
+	start, count := 0, 0
+	for i := range text {
+		if count == max {
+			chunks = append(chunks, text[start:i])
+			start = i
+			count = 0
 		}
+		count++
 	}
-	flush()
+	if start < len(text) {
+		chunks = append(chunks, text[start:])
+	}
 	if len(chunks) == 0 {
 		return []string{text}
 	}
@@ -401,7 +393,7 @@ func translateOpenAI(ctx context.Context, cfg Config, text string) (string, erro
 		return "", err
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(resp.Body)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxUpstreamResponseBytes))
 	if err != nil {
 		return "", err
 	}
@@ -434,9 +426,9 @@ func httpPost(ctx context.Context, url string, body []byte) (*http.Response, err
 }
 
 func truncate(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n {
+	if utf8.RuneCountInString(s) <= n {
 		return s
 	}
+	r := []rune(s)
 	return string(r[:n]) + "…"
 }

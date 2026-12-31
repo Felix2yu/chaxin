@@ -167,7 +167,7 @@ func TestMCPReadToolsResourcesAndPrompts(t *testing.T) {
 	if strings.Contains(text, "ghp_supersecret") || strings.Contains(text, "bot-token") {
 		t.Errorf("settings_get 泄露了凭据原文: %s", text)
 	}
-	if !strings.Contains(text, `"github_token_set": true`) || !strings.Contains(text, "••••cret") {
+	if !strings.Contains(text, `"github_token_set":true`) || !strings.Contains(text, "••••cret") {
 		t.Errorf("settings_get 应返回脱敏提示: %s", text)
 	}
 	// 未配置翻译引擎时 translate_text 应给出明确错误。
@@ -216,11 +216,11 @@ func TestMCPWriteToolsConfirm(t *testing.T) {
 
 	// repo_add：未确认只预览，确认后写入。
 	text, isErr := callMCPTool(t, cs, "repo_add", map[string]any{"full_name": "owner/repo"})
-	if isErr || !strings.Contains(text, `"dryRun": true`) {
+	if isErr || !strings.Contains(text, `"dryRun":true`) {
 		t.Fatalf("repo_add 未确认应返回 dryRun: isErr=%v text=%s", isErr, text)
 	}
 	text, isErr = callMCPTool(t, cs, "repo_add", map[string]any{"full_name": "owner/repo", "confirm": true})
-	if isErr || !strings.Contains(text, `"added": true`) {
+	if isErr || !strings.Contains(text, `"added":true`) {
 		t.Fatalf("repo_add 确认后应添加: isErr=%v text=%s", isErr, text)
 	}
 	// 重复添加应报错。
@@ -236,19 +236,19 @@ func TestMCPWriteToolsConfirm(t *testing.T) {
 
 	// repo_update：预览 → 确认。
 	text, isErr = callMCPTool(t, cs, "repo_update", map[string]any{"id": repoID, "monitored": true, "ignore_pattern": "^v0\\."})
-	if isErr || !strings.Contains(text, `"dryRun": true`) {
+	if isErr || !strings.Contains(text, `"dryRun":true`) {
 		t.Fatalf("repo_update 未确认应返回 dryRun: isErr=%v text=%s", isErr, text)
 	}
 	text, isErr = callMCPTool(t, cs, "repo_update", map[string]any{
 		"id": repoID, "monitored": true, "ignore_pattern": "^v0\\.", "confirm": true,
 	})
-	if isErr || !strings.Contains(text, `"monitored": true`) || !strings.Contains(text, "v0") {
+	if isErr || !strings.Contains(text, `"monitored":true`) || !strings.Contains(text, "v0") {
 		t.Fatalf("repo_update 确认后应更新: isErr=%v text=%s", isErr, text)
 	}
 
 	// repos_sync_stars：未确认只预览。
 	text, isErr = callMCPTool(t, cs, "repos_sync_stars", map[string]any{})
-	if isErr || !strings.Contains(text, `"dryRun": true`) {
+	if isErr || !strings.Contains(text, `"dryRun":true`) {
 		t.Errorf("repos_sync_stars 未确认应返回 dryRun: isErr=%v text=%s", isErr, text)
 	}
 
@@ -266,11 +266,11 @@ func TestMCPWriteToolsConfirm(t *testing.T) {
 	}
 	notifID := items[0].ID
 	text, isErr = callMCPTool(t, cs, "notification_retry", map[string]any{"id": notifID})
-	if isErr || !strings.Contains(text, `"dryRun": true`) {
+	if isErr || !strings.Contains(text, `"dryRun":true`) {
 		t.Fatalf("notification_retry 未确认应返回 dryRun: isErr=%v text=%s", isErr, text)
 	}
 	text, isErr = callMCPTool(t, cs, "notification_retry", map[string]any{"id": notifID, "confirm": true})
-	if isErr || !strings.Contains(text, `"status": "sent"`) {
+	if isErr || !strings.Contains(text, `"status":"sent"`) {
 		t.Fatalf("notification_retry 确认后应发送成功: isErr=%v text=%s", isErr, text)
 	}
 	if _, isErr := callMCPTool(t, cs, "notification_retry", map[string]any{"id": notifID, "confirm": true}); !isErr {
@@ -279,7 +279,7 @@ func TestMCPWriteToolsConfirm(t *testing.T) {
 
 	// monitor_run：预览 → 确认（无受监控仓库时为空跑成功）。
 	text, isErr = callMCPTool(t, cs, "monitor_run", map[string]any{})
-	if isErr || !strings.Contains(text, `"dryRun": true`) {
+	if isErr || !strings.Contains(text, `"dryRun":true`) {
 		t.Errorf("monitor_run 未确认应返回 dryRun: isErr=%v text=%s", isErr, text)
 	}
 	// 先把已监控仓库关掉，避免检查走真实 GitHub Release 分页。
@@ -287,17 +287,17 @@ func TestMCPWriteToolsConfirm(t *testing.T) {
 		t.Fatalf("关闭监控失败")
 	}
 	text, isErr = callMCPTool(t, cs, "monitor_run", map[string]any{"confirm": true})
-	if isErr || !strings.Contains(text, `"status": "done"`) {
+	if isErr || !strings.Contains(text, `"status":"done"`) {
 		t.Errorf("monitor_run 确认后应完成: isErr=%v text=%s", isErr, text)
 	}
 
 	// repo_remove：预览 → 确认（会调 GitHub 取消星标，mock 返回 204）。
 	text, isErr = callMCPTool(t, cs, "repo_remove", map[string]any{"id": repoID})
-	if isErr || !strings.Contains(text, `"dryRun": true`) {
+	if isErr || !strings.Contains(text, `"dryRun":true`) {
 		t.Fatalf("repo_remove 未确认应返回 dryRun: isErr=%v text=%s", isErr, text)
 	}
 	text, isErr = callMCPTool(t, cs, "repo_remove", map[string]any{"id": repoID, "confirm": true})
-	if isErr || !strings.Contains(text, `"deleted": true`) {
+	if isErr || !strings.Contains(text, `"deleted":true`) {
 		t.Fatalf("repo_remove 确认后应删除: isErr=%v text=%s", isErr, text)
 	}
 	if _, err := st.GetRepoByID(repoID); err == nil {

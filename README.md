@@ -98,6 +98,7 @@ docker exec chaxin /app/chaxin backup > chaxin-$(date +%F).db
 | `CHAXIN_DATA_DIR` | `/app/data` | 数据目录（SQLite 存放于此，容器内挂载卷） |
 | `CHAXIN_LISTEN_ADDR` | `:8080` | HTTP 监听地址 |
 | `CHAXIN_LOG_LEVEL` | `info` | 日志级别：`debug` / `info` / `warn` / `error` |
+| `GOMEMLIMIT` | `256MiB` | Go 运行时软内存上限（非 `CHAXIN_` 前缀，Go 标准环境变量）；建议设为容器内存限制的 70%–80%，SQLite 堆外内存不受其约束 |
 | `CHAXIN_GITHUB_TOKEN` | - | 首次启动默认的 GitHub PAT |
 | `CHAXIN_NOTIFY_URL` | - | 首次启动默认的通知 URL |
 | `CHAXIN_POLL_INTERVAL` | - | 轮询间隔，如 `5m`、`30m`、`1h` |
@@ -147,12 +148,13 @@ docker exec chaxin /app/chaxin backup > chaxin-$(date +%F).db
 | GET/PUT | `/api/settings` | 读取 / 保存配置（保存时校验 token） |
 | POST | `/api/repos/sync-stars` | 异步同步 Star 仓库（立即返回 `{"started": true}`；已在同步返回 409） |
 | GET | `/api/repos/sync-stars/status` | 同步进度状态（`running`/`page`/`total`/`progress`/`repos`/`added`/`updated`/`skipped`/`removed`/`error`） |
-| GET | `/api/repos` | 仓库列表（支持 `query`/`language`/`monitored` 过滤） |
+| GET | `/api/repos` | 仓库列表（支持 `query`/`language`/`monitored` 过滤；默认不返回 `latest_release_body`，传 `body=1` 返回完整正文） |
 | POST | `/api/repos` | 手动添加仓库 |
 | PATCH | `/api/repos/{id}` | 更新监控状态或忽略版本规则（`{"monitored": true}` / `{"ignore_pattern": "^v0."}`） |
 | POST | `/api/repos/batch-monitor` | 批量设置监控（`{"ids": [1,2], "monitored": true}`） |
 | DELETE | `/api/repos/{id}` | 在 GitHub 上取消星标并从本地移除 |
-| GET | `/api/notifications` | 通知记录（`limit`/`query`/`status` 过滤） |
+| GET | `/api/notifications` | 通知记录（`limit`/`query`/`status` 过滤；`light=1` 仅返回元数据，不读取与渲染正文） |
+| GET | `/api/notifications/{id}` | 单条通知详情（含原文、译文与渲染后的 HTML） |
 | POST | `/api/notifications/{id}/retry` | 重新发送一条失败的通知记录 |
 | POST | `/api/translate` | 按需翻译文本（`{"text","target_lang","engine"?}`，返回 `{"translated","extracted","text"}`） |
 | GET | `/feed`（或 `/rss`） | RSS 2.0 订阅源，聚合被监控仓库的最新版本发布 |

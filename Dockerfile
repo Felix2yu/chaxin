@@ -18,7 +18,8 @@ RUN mkdir -p /app/data
 
 ENV CHAXIN_DATA_DIR=/app/data \
     CHAXIN_LISTEN_ADDR=:8080 \
-    APP_DATA_DIR=/app/data
+    APP_DATA_DIR=/app/data \
+    GOMEMLIMIT=256MiB
 
 VOLUME ["/app/data"]
 

@@ -40,7 +40,7 @@ func (s *Server) registerMCPResources(srv *sdkmcp.Server) {
 }
 
 func mcpJSONResource(uri string, v any) (*sdkmcp.ReadResourceResult, error) {
-	b, err := json.MarshalIndent(v, "", "  ")
+	b, err := json.Marshal(v)
 	if err != nil {
 		return nil, err
 	}

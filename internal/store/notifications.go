@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -34,6 +35,10 @@ type NotificationFilter struct {
 	Limit  int
 	Query  string // 匹配 full_name 或 tag
 	Status string // "sent" / "failed"，空表示全部
+	// OmitBody 为 true 时不读取原文与译文正文（列表页仅展示元数据）。
+	OmitBody bool
+	// BodyRunes > 0 时在 SQL 中把原文与译文截断到前 BodyRunes 个字符（MCP 摘要输出）。
+	BodyRunes int
 }
 
 func (s *Store) ListNotifications(f NotificationFilter) ([]Notification, error) {
@@ -52,8 +57,17 @@ func (s *Store) ListNotifications(f NotificationFilter) ([]Notification, error) 
 		where = append(where, "status = ?")
 		args = append(args, f.Status)
 	}
+	bodyExpr := "COALESCE(release_body,'')"
+	transExpr := "COALESCE(release_body_translated,'')"
+	switch {
+	case f.OmitBody:
+		bodyExpr, transExpr = "''", "''"
+	case f.BodyRunes > 0:
+		bodyExpr = fmt.Sprintf("substr(COALESCE(release_body,''),1,%d)", f.BodyRunes)
+		transExpr = fmt.Sprintf("substr(COALESCE(release_body_translated,''),1,%d)", f.BodyRunes)
+	}
 	query := `SELECT id, repo_id, full_name, tag, COALESCE(release_url,''),
-		COALESCE(release_body,''), COALESCE(release_body_translated,''), COALESCE(released_at,''), sent_at, status, COALESCE(error,'')
+		` + bodyExpr + `, ` + transExpr + `, COALESCE(released_at,''), sent_at, status, COALESCE(error,'')
 		FROM notifications`
 	if len(where) > 0 {
 		query += " WHERE " + strings.Join(where, " AND ")

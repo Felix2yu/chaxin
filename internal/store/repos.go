@@ -25,7 +25,7 @@ type Repo struct {
 	LatestTag         string    `json:"latest_tag"`     // 最新版本缓存（RSS 用）
 	LatestReleaseURL  string    `json:"latest_release_url"`
 	LatestReleaseAt   time.Time `json:"latest_release_at"`
-	LatestReleaseBody string    `json:"latest_release_body"`
+	LatestReleaseBody string    `json:"latest_release_body,omitempty"`
 	TrackTags         bool      `json:"track_tags"` // 开启后，当仓库无 GitHub Release 时回退用 tag 作为版本来源
 }
 
@@ -47,7 +47,22 @@ type RepoFilter struct {
 	Query     string
 	Language  string
 	Monitored *bool
+	// OmitBody 为 true 时不读取 latest_release_body（列表页 / MCP 等不需要正文的场景）。
+	OmitBody bool
 }
+
+// repoColumns 是 repos 表完整列清单；repoColumnsSummary 将正文列替换为空串，
+// 避免列表类查询把大段 Release Notes 读入内存。
+const (
+	repoColumns = `id, full_name, owner, repo, COALESCE(description,''), COALESCE(language,''), stargazers_count,
+        COALESCE(html_url,''), monitored, COALESCE(last_known_tag,''), last_checked_at, created_at, COALESCE(source,''), COALESCE(ignore_pattern,''),
+        COALESCE(latest_tag,''), COALESCE(latest_release_url,''), latest_release_at, COALESCE(latest_release_body,''),
+        COALESCE(track_tags,0)`
+	repoColumnsSummary = `id, full_name, owner, repo, COALESCE(description,''), COALESCE(language,''), stargazers_count,
+        COALESCE(html_url,''), monitored, COALESCE(last_known_tag,''), last_checked_at, created_at, COALESCE(source,''), COALESCE(ignore_pattern,''),
+        COALESCE(latest_tag,''), COALESCE(latest_release_url,''), latest_release_at, '',
+        COALESCE(track_tags,0)`
+)
 
 // UpsertRepo 插入或更新仓库，返回本次结果（新增 / 信息更新 / 无变化）。
 // 已存在且各字段与传入值一致时返回 UpsertSkipped，避免无谓写入。
@@ -161,10 +176,7 @@ func (s *Store) DeleteStarReposNotIn(keep map[string]struct{}) (int64, error) {
 
 func (s *Store) GetRepoByID(id int64) (Repo, error) {
 	return scanRepo(s.db.QueryRow(
-		`SELECT id, full_name, owner, repo, COALESCE(description,''), COALESCE(language,''), stargazers_count,
-		        COALESCE(html_url,''), monitored, COALESCE(last_known_tag,''), last_checked_at, created_at, COALESCE(source,''), COALESCE(ignore_pattern,''),
-		        COALESCE(latest_tag,''), COALESCE(latest_release_url,''), latest_release_at, COALESCE(latest_release_body,''),
-		        COALESCE(track_tags,0)
+		`SELECT `+repoColumns+`
 		 FROM repos WHERE id = ?`, id))
 }
 
@@ -187,11 +199,11 @@ func (s *Store) ListRepos(f RepoFilter) ([]Repo, error) {
 			where = append(where, "monitored = 0")
 		}
 	}
-	query := `SELECT id, full_name, owner, repo, COALESCE(description,''), COALESCE(language,''), stargazers_count,
-	        COALESCE(html_url,''), monitored, COALESCE(last_known_tag,''), last_checked_at, created_at, COALESCE(source,''), COALESCE(ignore_pattern,''),
-	        COALESCE(latest_tag,''), COALESCE(latest_release_url,''), latest_release_at, COALESCE(latest_release_body,''),
-	        COALESCE(track_tags,0)
-		FROM repos`
+	cols := repoColumns
+	if f.OmitBody {
+		cols = repoColumnsSummary
+	}
+	query := `SELECT ` + cols + ` FROM repos`
 	if len(where) > 0 {
 		query += " WHERE " + strings.Join(where, " AND ")
 	}
@@ -216,10 +228,7 @@ func (s *Store) ListRepos(f RepoFilter) ([]Repo, error) {
 
 func (s *Store) ListMonitoredRepos() ([]Repo, error) {
 	rows, err := s.db.Query(
-		`SELECT id, full_name, owner, repo, COALESCE(description,''), COALESCE(language,''), stargazers_count,
-		        COALESCE(html_url,''), monitored, COALESCE(last_known_tag,''), last_checked_at, created_at, COALESCE(source,''), COALESCE(ignore_pattern,''),
-		        COALESCE(latest_tag,''), COALESCE(latest_release_url,''), latest_release_at, COALESCE(latest_release_body,''),
-		        COALESCE(track_tags,0)
+		`SELECT ` + repoColumns + `
 		 FROM repos WHERE monitored = 1 ORDER BY full_name`)
 	if err != nil {
 		return nil, err
@@ -235,6 +244,108 @@ func (s *Store) ListMonitoredRepos() ([]Repo, error) {
 		repos = append(repos, r)
 	}
 	return repos, rows.Err()
+}
+
+// ListMonitoredReposLite 只读取监控循环需要的字段，不加载描述与 Release 正文。
+func (s *Store) ListMonitoredReposLite() ([]Repo, error) {
+	rows, err := s.db.Query(`SELECT id, full_name, owner, repo, COALESCE(ignore_pattern,''), COALESCE(track_tags,0)
+		FROM repos WHERE monitored = 1 ORDER BY full_name`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	repos := []Repo{}
+	for rows.Next() {
+		var r Repo
+		var trackTags int
+		if err := rows.Scan(&r.ID, &r.FullName, &r.Owner, &r.Name, &r.IgnorePattern, &trackTags); err != nil {
+			return nil, err
+		}
+		r.TrackTags = trackTags == 1
+		repos = append(repos, r)
+	}
+	return repos, rows.Err()
+}
+
+// ListFeedRepos 只返回被监控且已有最新版本的仓库，并将正文截断到 maxBodyRunes 个字符
+// （0 表示不截断），供 RSS 等只需要摘要的路径使用。
+func (s *Store) ListFeedRepos(maxBodyRunes int) ([]Repo, error) {
+	bodyExpr := "COALESCE(latest_release_body,'')"
+	args := []any{}
+	if maxBodyRunes > 0 {
+		bodyExpr = "substr(COALESCE(latest_release_body,''),1,?)"
+		args = append(args, maxBodyRunes)
+	}
+	cols := `id, full_name, owner, repo, COALESCE(description,''), COALESCE(language,''), stargazers_count,
+        COALESCE(html_url,''), monitored, COALESCE(last_known_tag,''), last_checked_at, created_at, COALESCE(source,''), COALESCE(ignore_pattern,''),
+        COALESCE(latest_tag,''), COALESCE(latest_release_url,''), latest_release_at, ` + bodyExpr + `,
+        COALESCE(track_tags,0)`
+	rows, err := s.db.Query(`SELECT `+cols+` FROM repos
+		WHERE monitored = 1 AND latest_tag IS NOT NULL AND latest_tag != ''
+		ORDER BY monitored DESC, stargazers_count DESC, full_name ASC`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	repos := []Repo{}
+	for rows.Next() {
+		r, err := scanRepo(rows)
+		if err != nil {
+			return nil, err
+		}
+		repos = append(repos, r)
+	}
+	return repos, rows.Err()
+}
+
+// LatestRelease 是受监控仓库最新版本的轻量视图（MCP releases_latest 使用）。
+type LatestRelease struct {
+	FullName          string
+	Description       string
+	LatestTag         string
+	LatestReleaseURL  string
+	LatestReleaseAt   time.Time
+	LatestReleaseBody string
+}
+
+// ListLatestReleases 在 SQL 中完成排序与条数限制，并只读取正文前 maxBodyRunes 个字符。
+// 返回当前页数据与符合条件的总数。
+func (s *Store) ListLatestReleases(limit, maxBodyRunes int) ([]LatestRelease, int, error) {
+	var total int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM repos
+		WHERE monitored = 1 AND latest_tag IS NOT NULL AND latest_tag != ''`).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	bodyExpr := "COALESCE(latest_release_body,'')"
+	args := []any{}
+	if maxBodyRunes > 0 {
+		bodyExpr = "substr(COALESCE(latest_release_body,''),1,?)"
+		args = append(args, maxBodyRunes)
+	}
+	args = append(args, limit)
+	rows, err := s.db.Query(`SELECT full_name, COALESCE(description,''), COALESCE(latest_tag,''),
+			COALESCE(latest_release_url,''), latest_release_at, `+bodyExpr+`
+		FROM repos WHERE monitored = 1 AND latest_tag IS NOT NULL AND latest_tag != ''
+		ORDER BY latest_release_at DESC, id DESC LIMIT ?`, args...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+
+	out := make([]LatestRelease, 0, min(limit, total))
+	for rows.Next() {
+		var lr LatestRelease
+		var at sql.NullString
+		if err := rows.Scan(&lr.FullName, &lr.Description, &lr.LatestTag,
+			&lr.LatestReleaseURL, &at, &lr.LatestReleaseBody); err != nil {
+			return nil, 0, err
+		}
+		lr.LatestReleaseAt = parseTime(at.String)
+		out = append(out, lr)
+	}
+	return out, total, rows.Err()
 }
 
 func (s *Store) SetRepoMonitored(id int64, monitored bool) error {
@@ -279,13 +390,17 @@ func (s *Store) SetLastKnownTag(id int64, tag string) error {
 }
 
 // SetLatestRelease 更新仓库最新版本缓存（RSS 订阅数据源）。
+// 内容未变化时不执行写入，避免每轮监控产生无谓的 WAL 与内存开销。
 func (s *Store) SetLatestRelease(id int64, tag, url, body string, at time.Time) error {
 	var atStr string
 	if !at.IsZero() {
 		atStr = at.Format("2006-01-02 15:04:05")
 	}
 	_, err := s.db.Exec(`UPDATE repos SET latest_tag = ?, latest_release_url = ?, latest_release_body = ?, latest_release_at = ?
-		WHERE id = ?`, tag, url, body, atStr, id)
+		WHERE id = ? AND (
+			COALESCE(latest_tag,'') != ? OR COALESCE(latest_release_url,'') != ? OR
+			COALESCE(latest_release_body,'') != ? OR COALESCE(latest_release_at,'') != ?
+		)`, tag, url, body, atStr, id, tag, url, body, atStr)
 	return err
 }
 

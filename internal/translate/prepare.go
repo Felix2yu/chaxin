@@ -3,6 +3,7 @@ package translate
 import (
 	"context"
 	"strings"
+	"unicode/utf8"
 )
 
 // extractThreshold 目标语言行文本占比达到该值即判定日志已包含目标语言，直接提取。
@@ -36,14 +37,15 @@ func Prepare(ctx context.Context, cfg Config, body string) (Result, error) {
 	totalLen := 0
 	langLines := 0 // 可识别语言的行数（作为行数占比的分母）
 	for _, ln := range lines {
-		totalLen += len([]rune(ln))
+		n := utf8.RuneCountInString(ln)
+		totalLen += n
 		d := detectLine(ln)
 		if d != "" {
 			langLines++
 		}
 		if d == target || (target == LangZhHans && d == LangZhHant) {
 			targetLines = append(targetLines, ln)
-			targetLen += len([]rune(ln))
+			targetLen += n
 		}
 	}
 

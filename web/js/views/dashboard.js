@@ -117,7 +117,8 @@ async function load(container) {
   try {
     const [repos, notifications] = await Promise.all([
       api.listRepos(),
-      api.listNotifications({ limit: 50 }),
+      // 仅统计与展示元数据，走轻量列表避免读取并渲染通知正文
+      api.listNotifications({ limit: 50, light: true }),
     ]);
     const stats = {
       total: repos.length,

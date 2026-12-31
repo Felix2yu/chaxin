@@ -306,3 +306,84 @@ func TestPruneNotificationsKeep(t *testing.T) {
 		t.Fatalf("应剩 1 条, got %d", n)
 	}
 }
+
+func TestSettingsDefaultMaxNotifications(t *testing.T) {
+	s := newTestStore(t)
+	got, err := s.GetSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.MaxNotifications != DefaultMaxNotifications {
+		t.Fatalf("未配置 max_notifications 应回落 %d, got %d", DefaultMaxNotifications, got.MaxNotifications)
+	}
+	// 显式配置 0 仍表示不限制
+	if err := s.SaveSettings(Settings{MaxNotifications: 0}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = s.GetSettings()
+	if got.MaxNotifications != 0 {
+		t.Fatalf("显式 0 应保持不限制, got %d", got.MaxNotifications)
+	}
+}
+
+func TestListReposOmitBody(t *testing.T) {
+	s := newTestStore(t)
+	_ = s.AddRepo(repo("a/b", 1), SourceManual, true)
+	id := mustID(t, s, "a/b")
+	_ = s.SetLatestRelease(id, "v1.0.0", "https://x/v1", "large release body", time.Now())
+
+	full, err := s.ListRepos(RepoFilter{})
+	if err != nil || len(full) != 1 || full[0].LatestReleaseBody != "large release body" {
+		t.Fatalf("默认查询应含正文: %+v err=%v", full, err)
+	}
+	summary, err := s.ListRepos(RepoFilter{OmitBody: true})
+	if err != nil || len(summary) != 1 || summary[0].LatestReleaseBody != "" {
+		t.Fatalf("OmitBody 不应读取正文: %+v err=%v", summary, err)
+	}
+	if summary[0].LatestTag != "v1.0.0" {
+		t.Fatalf("摘要应保留其余字段: %+v", summary[0])
+	}
+}
+
+func TestListLatestReleasesPushdown(t *testing.T) {
+	s := newTestStore(t)
+	for i, name := range []string{"a/one", "b/two", "c/three"} {
+		_ = s.AddRepo(repo(name, i+1), SourceManual, true)
+		id := mustID(t, s, name)
+		_ = s.SetRepoMonitored(id, true)
+		at := time.Date(2026, 1, i+1, 0, 0, 0, 0, time.UTC)
+		_ = s.SetLatestRelease(id, "v1", "https://x", "0123456789", at)
+	}
+	rows, total, err := s.ListLatestReleases(2, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 3 || len(rows) != 2 {
+		t.Fatalf("total=%d len=%d", total, len(rows))
+	}
+	if rows[0].FullName != "c/three" || rows[1].FullName != "b/two" {
+		t.Fatalf("应按发布时间倒序: %+v", rows)
+	}
+	if rows[0].LatestReleaseBody != "01234" {
+		t.Fatalf("SQL 应截断正文: %q", rows[0].LatestReleaseBody)
+	}
+}
+
+func TestListFeedReposFiltersMonitoredAndPublished(t *testing.T) {
+	s := newTestStore(t)
+	_ = s.AddRepo(repo("a/no", 1), SourceManual, true)
+	_ = s.AddRepo(repo("b/no-latest", 2), SourceManual, true)
+	_ = s.AddRepo(repo("c/ok", 3), SourceManual, true)
+	_ = s.SetRepoMonitored(mustID(t, s, "b/no-latest"), true)
+	okID := mustID(t, s, "c/ok")
+	_ = s.SetRepoMonitored(okID, true)
+	_ = s.SetLatestRelease(okID, "v1", "https://x", "0123456789", time.Now())
+
+	list, err := s.ListFeedRepos(4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0].FullName != "c/ok" || list[0].LatestReleaseBody != "0123" {
+		t.Fatalf("feed 查询过滤或截断错误: %+v", list)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	_ "modernc.org/sqlite"
 )
@@ -20,13 +21,18 @@ func Open(dataDir string) (*Store, error) {
 	if err := ensureDir(dataDir); err != nil {
 		return nil, err
 	}
-	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)",
+	// 显式限制页缓存（8 MiB）并在 WAL 约 2 MiB 时触发检查点，避免现代c SQLite
+	// 的堆外页缓存随写入量持续增长；journal_mode / busy_timeout 保持原有语义。
+	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)"+
+		"&_pragma=cache_size(-8000)&_pragma=wal_autocheckpoint(512)",
 		filepath.Join(dataDir, dbFileName))
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
+	// 应用多为低频写入，连接闲置一段时间后回收，释放 SQLite 驱动侧的堆外内存。
+	db.SetConnMaxIdleTime(10 * time.Minute)
 	if err := db.Ping(); err != nil {
 		return nil, err
 	}

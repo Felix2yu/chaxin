@@ -245,8 +245,10 @@ function editModalHtml() {
 
 // ---- 数据加载 ----
 const doSearch = debounce(() => updateList(), 350);
+let generation = 0;
 
 async function updateList() {
+  const gen = generation;
   state.loading = true;
   const tbl = document.getElementById('repo-table');
   if (tbl) tbl.innerHTML = skeletonRows();
@@ -258,11 +260,14 @@ async function updateList() {
     if (state.monitored === '1') params.monitored = true;
     else if (state.monitored === '0') params.monitored = false;
     const repos = await api.listRepos(params);
+    if (gen !== generation) return;
     state.repos = repos;
   } catch (e) {
+    if (gen !== generation) return;
     toast(e.message || '加载失败', 'error');
     state.repos = [];
   } finally {
+    if (gen !== generation) return;
     state.loading = false;
     renderTableAndFilters();
   }
@@ -542,6 +547,7 @@ function onKeydown(e) {
 let root = null;
 
 export function render(container) {
+  generation++;
   root = container;
   container.innerHTML = shell();
   // 还原筛选选择
@@ -559,8 +565,15 @@ export function render(container) {
 }
 
 export function cleanup() {
+  generation++;
   if (state.poll) clearInterval(state.poll);
   state.poll = null;
+  state.syncing = false;
+  state.sync = null;
+  state.repos = [];
+  state.selected.clear();
+  state.editRepo = null;
+  state.loading = false;
   if (root) {
     root.removeEventListener('click', onClick);
     root.removeEventListener('input', onInput);

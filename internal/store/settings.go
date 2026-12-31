@@ -20,6 +20,12 @@ const (
 	KeyMonitorNewStars     = "monitor_new_stars"
 )
 
+// DefaultMaxNotifications 是未配置 max_notifications 时的默认保留条数，
+// 避免通知表无限增长；显式配置为 0 仍表示不限制。
+const DefaultMaxNotifications = 200
+
+// Settings 中的 MaxNotifications：0 表示不限制（仅当显式配置为 0）；
+// 数据库未写入该键时回落 DefaultMaxNotifications。
 type Settings struct {
 	GitHubToken         string `json:"github_token"`
 	NotifyURL           string `json:"notify_url"`
@@ -54,7 +60,12 @@ func (s *Store) GetSettings() (Settings, error) {
 		return Settings{}, err
 	}
 
-	maxN, _ := strconv.Atoi(raw[KeyMaxNotifications])
+	maxN := DefaultMaxNotifications
+	if rawVal, ok := raw[KeyMaxNotifications]; ok {
+		if parsed, err := strconv.Atoi(rawVal); err == nil {
+			maxN = parsed
+		}
+	}
 	if maxN < 0 {
 		maxN = 0
 	}

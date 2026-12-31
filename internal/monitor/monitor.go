@@ -13,6 +13,7 @@ import (
 	"github.com/Felix2yu/chaxin/internal/githubx"
 	"github.com/Felix2yu/chaxin/internal/notifier"
 	"github.com/Felix2yu/chaxin/internal/store"
+	"github.com/Felix2yu/chaxin/internal/textutil"
 	"github.com/Felix2yu/chaxin/internal/translate"
 	"github.com/google/go-github/v89/github"
 )
@@ -61,6 +62,14 @@ func (m *Monitor) checkAll(ctx context.Context) error {
 		m.logger.Error("读取配置失败", "err", err)
 		return err
 	}
+	// 检查结束后按保留条数清理旧通知；无论是否配置 token、是否有监控仓库都执行。
+	defer func() {
+		if removed, err := m.store.PruneNotifications(settings.MaxNotifications); err != nil {
+			m.logger.Error("清理通知记录失败", "err", err)
+		} else if removed > 0 {
+			m.logger.Info("已清理旧通知", "removed", removed)
+		}
+	}()
 	if settings.GitHubToken == "" {
 		m.logger.Warn("未配置 GitHub token，跳过本轮监控")
 		return nil
@@ -77,7 +86,7 @@ func (m *Monitor) checkAll(ctx context.Context) error {
 		return err
 	}
 
-	repos, err := m.store.ListMonitoredRepos()
+	repos, err := m.store.ListMonitoredReposLite()
 	if err != nil {
 		m.logger.Error("读取监控仓库失败", "err", err)
 		return err
@@ -85,15 +94,6 @@ func (m *Monitor) checkAll(ctx context.Context) error {
 	if len(repos) == 0 {
 		return nil
 	}
-
-	// 检查结束后按保留条数清理旧通知
-	defer func() {
-		if removed, err := m.store.PruneNotifications(settings.MaxNotifications); err != nil {
-			m.logger.Error("清理通知记录失败", "err", err)
-		} else if removed > 0 {
-			m.logger.Info("已清理旧通知", "removed", removed)
-		}
-	}()
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -171,23 +171,22 @@ func (m *Monitor) checkRepo(ctx context.Context, client *githubx.Client, notif *
 		}
 	}
 
-	// 清洗更新日志并过滤空 tag
-	clean := make([]*githubx.Release, 0, len(releases))
+	// 仅过滤空 tag；正文按需清洗：最新一条用于缓存，其余仅在真正通知时清洗。
+	valid := make([]*githubx.Release, 0, len(releases))
 	for _, rel := range releases {
 		if rel.TagName == "" {
 			continue
 		}
-		rel.Body = translate.Clean(rel.Body)
-		clean = append(clean, rel)
+		valid = append(valid, rel)
 	}
-	if len(clean) == 0 {
+	if len(valid) == 0 {
 		_ = m.store.TouchCheckedAt(repo.ID)
 		return nil
 	}
-	latest := clean[0] // 发布时间最新的版本
+	latest := valid[0] // 发布时间最新的版本
 
 	// 更新最新版本缓存（RSS 订阅数据源）与前端展示用 tag，无论是否通知
-	if err := m.store.SetLatestRelease(repo.ID, latest.TagName, latest.HTMLURL, latest.Body, latest.PublishedAt); err != nil {
+	if err := m.store.SetLatestRelease(repo.ID, latest.TagName, latest.HTMLURL, translate.Clean(latest.Body), latest.PublishedAt); err != nil {
 		m.logger.Warn("更新最新版本缓存失败", "repo", repo.FullName, "err", err)
 	}
 	if err := m.store.SetLastKnownTag(repo.ID, latest.TagName); err != nil {
@@ -205,7 +204,7 @@ func (m *Monitor) checkRepo(ctx context.Context, client *githubx.Client, notif *
 
 	// 按平台独立比较版本，不同平台的 tag 不再互相触发
 	handled := map[string]bool{}
-	for _, rel := range clean {
+	for _, rel := range valid {
 		p := parsePlatform(rel.TagName)
 		if handled[p] {
 			continue
@@ -280,22 +279,32 @@ func isASCIIAlpha(c byte) bool {
 	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 }
 
+// maxNotificationBodyBytes 单条通知正文（原文/译文）的存储上限，避免极端 Release Notes
+// 长期占用数据库与后续查询内存。
+const maxNotificationBodyBytes = 64 << 10
+
 func (m *Monitor) notify(ctx context.Context, notif *notifier.Notifier, repo store.Repo, from string, rel *githubx.Release, settings store.Settings) {
 	title := fmt.Sprintf("%s 发布新版本 %s", repo.FullName, rel.TagName)
 	msg := fmt.Sprintf("**仓库**: %s\n**版本**: %s → %s\n**发布时间**: %s",
 		repo.FullName, from, rel.TagName, rel.PublishedAt.Local().Format(timeFormat))
 
+	// 正文按需清洗并限制存储长度；此前所有拉取到的 Release 正文都会被清洗，内存与 CPU 开销大。
+	body, _ := textutil.TruncateBytes(translate.Clean(rel.Body), maxNotificationBodyBytes)
+
 	// 更新日志：检测语言，必要时翻译
 	translatedBody := ""
-	if body := strings.TrimSpace(rel.Body); body != "" {
-		translatedBody = m.translateBody(ctx, rel.Body, settings)
+	if strings.TrimSpace(body) != "" {
+		translatedBody = m.translateBody(ctx, body, settings)
+		if translatedBody != "" {
+			translatedBody, _ = textutil.TruncateBytes(translatedBody, maxNotificationBodyBytes)
+		}
 	}
 	if translatedBody != "" {
-		if body := trimChangelog(translatedBody); body != "" {
-			msg += fmt.Sprintf("\n\n## 更新日志\n%s", body)
+		if trimmed := trimChangelog(translatedBody); trimmed != "" {
+			msg += fmt.Sprintf("\n\n## 更新日志\n%s", trimmed)
 		}
-	} else if body := trimChangelog(rel.Body); body != "" {
-		msg += fmt.Sprintf("\n\n## 更新日志\n%s", body)
+	} else if trimmed := trimChangelog(body); trimmed != "" {
+		msg += fmt.Sprintf("\n\n## 更新日志\n%s", trimmed)
 	}
 	if rel.HTMLURL != "" {
 		msg += fmt.Sprintf("\n\n**链接**: [%s](%s)", rel.HTMLURL, rel.HTMLURL)
@@ -306,7 +315,7 @@ func (m *Monitor) notify(ctx context.Context, notif *notifier.Notifier, repo sto
 		FullName:              repo.FullName,
 		Tag:                   rel.TagName,
 		ReleaseURL:            rel.HTMLURL,
-		ReleaseBody:           rel.Body,
+		ReleaseBody:           body,
 		ReleaseBodyTranslated: translatedBody,
 		ReleasedAt:            rel.PublishedAt,
 		Status:                "sent",
@@ -370,23 +379,11 @@ func trimChangelog(s string) string {
 	if s == "" {
 		return ""
 	}
-	runes := []rune(s)
-	if len(runes) <= maxChangelogLen {
+	cut, truncated := textutil.TruncateRunesAtLine(s, maxChangelogLen)
+	if !truncated {
 		return s
 	}
-	cut := runes[:maxChangelogLen]
-	// 尝试在末尾换行处截断，避免切断一行（用 rune 索引避免中文错位）
-	lastNL := -1
-	for i := len(cut) - 1; i > maxChangelogLen/2; i-- {
-		if cut[i] == '\n' {
-			lastNL = i
-			break
-		}
-	}
-	if lastNL > 0 {
-		cut = cut[:lastNL]
-	}
-	return string(cut) + "\n…（日志过长已截断，完整内容见链接）"
+	return cut + "\n…（日志过长已截断，完整内容见链接）"
 }
 
 func (m *Monitor) currentInterval(ctx context.Context) time.Duration {

@@ -2,7 +2,9 @@ package web
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -37,10 +39,35 @@ func writeBadGatewayErr(w http.ResponseWriter, err error) {
 	writeErr(w, http.StatusBadGateway, "上游服务暂不可用，请稍后重试")
 }
 
-func decodeJSON(r *http.Request, v any) error {
+const (
+	// defaultJSONLimit 普通接口请求体上限；restoreJSONLimit 备份恢复接口上限。
+	defaultJSONLimit int64 = 1 << 20
+	restoreJSONLimit int64 = 32 << 20
+)
+
+func decodeJSON(w http.ResponseWriter, r *http.Request, v any) error {
+	return decodeJSONLimit(w, r, v, defaultJSONLimit)
+}
+
+func decodeJSONLimit(w http.ResponseWriter, r *http.Request, v any, limit int64) error {
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	return dec.Decode(v)
+}
+
+func isBodyTooLarge(err error) bool {
+	var mbe *http.MaxBytesError
+	return errors.As(err, &mbe)
+}
+
+// writeDecodeErr 统一处理请求体解码失败：超限返回 413，其余返回 400。
+func writeDecodeErr(w http.ResponseWriter, err error, msg string) {
+	if isBodyTooLarge(err) {
+		writeErr(w, http.StatusRequestEntityTooLarge, "请求体过大")
+		return
+	}
+	writeErr(w, http.StatusBadRequest, msg)
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -61,8 +88,8 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	var in store.Settings
-	if err := decodeJSON(r, &in); err != nil {
-		writeErr(w, http.StatusBadRequest, "请求体不是合法 JSON")
+	if err := decodeJSON(w, r, &in); err != nil {
+		writeDecodeErr(w, err, "请求体不是合法 JSON")
 		return
 	}
 	if err := s.store.SaveSettings(in); err != nil {
@@ -141,8 +168,8 @@ func (s *Server) handlePutGitHubToken(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		GitHubToken string `json:"github_token"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
-		writeErr(w, http.StatusBadRequest, "请求体不是合法 JSON")
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeDecodeErr(w, err, "请求体不是合法 JSON")
 		return
 	}
 	st, err := s.store.GetSettings()
@@ -305,8 +332,8 @@ func (s *Server) handleBatchMonitor(w http.ResponseWriter, r *http.Request) {
 		IDs       []int64 `json:"ids"`
 		Monitored *bool   `json:"monitored"`
 	}
-	if err := decodeJSON(r, &in); err != nil {
-		writeErr(w, http.StatusBadRequest, "无效的请求体")
+	if err := decodeJSON(w, r, &in); err != nil {
+		writeDecodeErr(w, err, "无效的请求体")
 		return
 	}
 	if in.Monitored == nil {
@@ -330,6 +357,13 @@ func (s *Server) handleListRepos(w http.ResponseWriter, r *http.Request) {
 	f := store.RepoFilter{
 		Query:    q.Get("query"),
 		Language: q.Get("language"),
+		// 默认不读取 latest_release_body：列表页、脚本等通常只需要元数据，
+		// 需要完整正文时显式传 body=1/true。
+		OmitBody: true,
+	}
+	switch strings.ToLower(q.Get("body")) {
+	case "1", "true":
+		f.OmitBody = false
 	}
 	switch q.Get("monitored") {
 	case "1":
@@ -354,8 +388,8 @@ func (s *Server) handleAddRepo(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		FullName string `json:"full_name"`
 	}
-	if err := decodeJSON(r, &in); err != nil {
-		writeErr(w, http.StatusBadRequest, "无效的请求体")
+	if err := decodeJSON(w, r, &in); err != nil {
+		writeDecodeErr(w, err, "无效的请求体")
 		return
 	}
 	in.FullName = strings.TrimSpace(in.FullName)
@@ -423,8 +457,8 @@ func (s *Server) handlePatchRepo(w http.ResponseWriter, r *http.Request) {
 		IgnorePattern *string `json:"ignore_pattern"`
 		TrackTags     *bool   `json:"track_tags"`
 	}
-	if err := decodeJSON(r, &in); err != nil {
-		writeErr(w, http.StatusBadRequest, "无效的请求体")
+	if err := decodeJSON(w, r, &in); err != nil {
+		writeDecodeErr(w, err, "无效的请求体")
 		return
 	}
 	if in.Monitored == nil && in.IgnorePattern == nil && in.TrackTags == nil {
@@ -506,6 +540,15 @@ type notificationView struct {
 	ReleaseBodyTranslatedHTML string `json:"release_body_translated_html"`
 }
 
+func makeNotificationView(it store.Notification, withHTML bool) notificationView {
+	v := notificationView{Notification: it}
+	if withHTML {
+		v.ReleaseBodyHTML = renderMarkdown(it.ReleaseBody)
+		v.ReleaseBodyTranslatedHTML = renderMarkdown(it.ReleaseBodyTranslated)
+	}
+	return v
+}
+
 func (s *Server) handleListNotifications(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	limit := 50
@@ -515,6 +558,13 @@ func (s *Server) handleListNotifications(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	f := store.NotificationFilter{Limit: limit, Query: q.Get("query"), Status: q.Get("status")}
+	light := false
+	switch strings.ToLower(q.Get("light")) {
+	case "1", "true":
+		// 轻量列表：不读取正文、不同步渲染 Markdown，详情由 GET /api/notifications/{id} 按需获取。
+		light = true
+		f.OmitBody = true
+	}
 	items, err := s.store.ListNotifications(f)
 	if err != nil {
 		writeInternalErr(w, err)
@@ -522,13 +572,28 @@ func (s *Server) handleListNotifications(w http.ResponseWriter, r *http.Request)
 	}
 	views := make([]notificationView, 0, len(items))
 	for _, it := range items {
-		views = append(views, notificationView{
-			Notification:              it,
-			ReleaseBodyHTML:           renderMarkdown(it.ReleaseBody),
-			ReleaseBodyTranslatedHTML: renderMarkdown(it.ReleaseBodyTranslated),
-		})
+		views = append(views, makeNotificationView(it, !light))
 	}
 	writeJSON(w, http.StatusOK, views)
+}
+
+// handleGetNotification 按 ID 返回单条通知的完整正文与渲染结果（列表轻量加载后的按需详情）。
+func (s *Server) handleGetNotification(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "无效的通知 id")
+		return
+	}
+	it, err := s.store.GetNotificationByID(id)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			writeErr(w, http.StatusNotFound, "通知记录不存在")
+			return
+		}
+		writeInternalErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, makeNotificationView(it, true))
 }
 
 // handleRetryNotification 重新发送一条失败的通知记录。
@@ -599,7 +664,7 @@ func (s *Server) handleTestNotification(w http.ResponseWriter, r *http.Request) 
 		Title   string `json:"title"`
 		Message string `json:"message"`
 	}
-	_ = decodeJSON(r, &in)
+	_ = decodeJSON(w, r, &in)
 	if in.Title == "" {
 		in.Title = "察新 测试通知"
 	}
@@ -635,8 +700,8 @@ func (s *Server) handleTranslate(w http.ResponseWriter, r *http.Request) {
 		TargetLang string `json:"target_lang"`
 		Engine     string `json:"engine"`
 	}
-	if err := decodeJSON(r, &in); err != nil {
-		writeErr(w, http.StatusBadRequest, "请求体不是合法 JSON")
+	if err := decodeJSON(w, r, &in); err != nil {
+		writeDecodeErr(w, err, "请求体不是合法 JSON")
 		return
 	}
 	if strings.TrimSpace(in.Text) == "" {
@@ -720,8 +785,8 @@ func (s *Server) handleBackup(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 	var in Backup
-	if err := decodeJSON(r, &in); err != nil {
-		writeErr(w, http.StatusBadRequest, "备份数据不是合法 JSON")
+	if err := decodeJSONLimit(w, r, &in, restoreJSONLimit); err != nil {
+		writeDecodeErr(w, err, "备份数据不是合法 JSON")
 		return
 	}
 	if in.Version < 1 {

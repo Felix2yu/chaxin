@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Felix2yu/chaxin/internal/store"
+	"github.com/Felix2yu/chaxin/internal/textutil"
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/parser"
 )
@@ -39,15 +39,22 @@ type channel struct {
 	Items         []rssItem `xml:"item"`
 }
 
+// feedBodyRunes 是 RSS 列表查询从数据库读取的正文上限。比 feedDescription 的
+// 1000 字符截断阈值多 1（用于判定是否发生截断），并预留空白余量避免前导空白误判。
+const (
+	feedDescMaxRunes = 1000
+	feedBodyRunes    = 4096
+)
+
 // handleFeed 输出聚合所有被监控仓库最新版本的 RSS 订阅源。
 func (s *Server) handleFeed(w http.ResponseWriter, r *http.Request) {
-	repos, err := s.store.ListRepos(store.RepoFilter{})
+	// 只查被监控且已有最新版本的仓库，并在 SQL 侧截断正文，避免读取全量 Release Notes。
+	repos, err := s.store.ListFeedRepos(feedBodyRunes)
 	if err != nil {
 		writeInternalErr(w, err)
 		return
 	}
 
-	// 仅保留被监控且已缓存最新版本的仓库
 	items := make([]rssItem, 0, len(repos))
 	for _, repo := range repos {
 		if !repo.Monitored || repo.LatestTag == "" {
@@ -141,22 +148,8 @@ func feedDescription(body string) string {
 	if body == "" {
 		return "暂无更新日志"
 	}
-	runes := []rune(body)
-	const maxDesc = 1000
-	if len(runes) > maxDesc {
-		cut := runes[:maxDesc]
-		// 尝试在末尾换行处截断，避免切断一行（用 rune 索引避免中文错位）
-		lastNL := -1
-		for i := len(cut) - 1; i > maxDesc/2; i-- {
-			if cut[i] == '\n' {
-				lastNL = i
-				break
-			}
-		}
-		if lastNL > 0 {
-			cut = cut[:lastNL]
-		}
-		body = string(cut) + "\n\n…（更新日志过长已截断，完整内容见链接）"
+	if cut, truncated := textutil.TruncateRunesAtLine(body, feedDescMaxRunes); truncated {
+		body = cut + "\n\n…（更新日志过长已截断，完整内容见链接）"
 	}
 	var buf bytes.Buffer
 	if err := md.Convert([]byte(body), &buf); err != nil {

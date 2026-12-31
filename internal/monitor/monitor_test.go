@@ -494,3 +494,22 @@ func TestCheckRepoNoFallbackWhenTagsDisabled(t *testing.T) {
 		t.Fatalf("未开启 track_tags 时不应写入版本, got %q", r2.LatestTag)
 	}
 }
+
+func TestCheckAllPrunesWithoutToken(t *testing.T) {
+	s := newTestStore(t)
+	if err := s.SaveSettings(store.Settings{MaxNotifications: 2}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 5; i++ {
+		if err := s.AddNotification(store.Notification{FullName: "a/b", Tag: "v1", Status: "sent"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := New(s, testLogger())
+	if err := m.CheckAll(context.Background()); err != nil {
+		t.Fatalf("无 token 应直接返回 nil, got %v", err)
+	}
+	if n, _ := s.CountNotifications(); n != 2 {
+		t.Fatalf("无 token 也应清理通知到 2 条, got %d", n)
+	}
+}

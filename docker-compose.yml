@@ -8,6 +8,8 @@ services:
       # 环境变量统一 CHAXIN_ 前缀；无前缀旧名仍兼容
       - CHAXIN_DATA_DIR=/app/data
       - CHAXIN_LISTEN_ADDR=:8080
+      # Go 运行时软内存上限，建议设为容器内存限制的 70%-80%；SQLite 堆外内存不受其约束
+      - GOMEMLIMIT=256MiB
       # 供 docker-db-auto-backup 经 docker exec 调用：`/app/chaxin backup` 在应用内用 VACUUM INTO
       # 导出事务级一致的 SQLite 快照到 stdout，作为备份产物（避免热拷贝 db/-wal 文件产生损坏副本）。
       # 二进制在 /app/chaxin，而 /app 不在 PATH 上，所以命令必须写绝对路径。

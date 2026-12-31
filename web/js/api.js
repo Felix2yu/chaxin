@@ -38,6 +38,7 @@ export const api = {
     if (params.language) q.set('language', params.language);
     if (typeof params.monitored === 'boolean')
       q.set('monitored', params.monitored ? '1' : '0');
+    // 服务端默认不返回 Release Notes 正文，列表页无需额外参数
     const suffix = q.toString() ? '?' + q.toString() : '';
     return request('/repos' + suffix);
   },
@@ -70,9 +71,11 @@ export const api = {
     if (params.limit) q.set('limit', String(params.limit));
     if (params.query) q.set('query', params.query);
     if (params.status) q.set('status', params.status);
+    if (params.light) q.set('light', '1');
     const suffix = q.toString() ? '?' + q.toString() : '';
     return request('/notifications' + suffix);
   },
+  getNotification: (id) => request('/notifications/' + id),
   retryNotification: (id) =>
     request('/notifications/' + id + '/retry', { method: 'POST' }),
 

@@ -35,6 +35,9 @@ make docker  # 构建镜像
 
 - 存量路径统一 `/api` 前缀，`GET /api/health` 保留为别名；必须保留免鉴权 `GET /healthz`。
 - 错误响应保持本仓既有格式；5xx 不回传内部错误细节。
+- `GET /api/repos` 默认省略 `latest_release_body`（该字段用 `omitempty`），需要完整正文时显式传
+  `body=1`；`GET /api/notifications` 传 `light=1` 只返回元数据，正文与渲染 HTML 通过
+  `GET /api/notifications/{id}` 获取。
 - `backup` 子命令必须在 `main()` 最前面拦截，只读打开 SQLite，`VACUUM INTO` 后把快照写
   stdout，日志只走 stderr；不建目录、不跑迁移。
 - 环境变量统一 `CHAXIN_` 前缀（`CHAXIN_DATA_DIR`、`CHAXIN_LISTEN_ADDR`、

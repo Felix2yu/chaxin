@@ -84,6 +84,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/repos/batch-monitor", s.handleBatchMonitor)
 	m.HandleFunc("DELETE /api/repos/{id}", s.handleDeleteRepo)
 	m.HandleFunc("GET /api/notifications", s.handleListNotifications)
+	m.HandleFunc("GET /api/notifications/{id}", s.handleGetNotification)
 	m.HandleFunc("POST /api/notifications/{id}/retry", s.handleRetryNotification)
 	m.HandleFunc("POST /api/translate", s.handleTranslate)
 	m.HandleFunc("POST /api/test-notification", s.handleTestNotification)

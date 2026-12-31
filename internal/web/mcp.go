@@ -57,7 +57,7 @@ func (s *Server) mcpResult(v any, err error) (*sdkmcp.CallToolResult, Result, er
 			IsError: true,
 		}, Result{Text: msg}, nil
 	}
-	b, err := json.MarshalIndent(v, "", "  ")
+	b, err := json.Marshal(v)
 	if err != nil {
 		msg := "序列化结果失败: " + err.Error()
 		return &sdkmcp.CallToolResult{

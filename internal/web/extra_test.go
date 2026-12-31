@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Felix2yu/chaxin/internal/store"
 )
@@ -376,5 +377,105 @@ func TestStaticAPI404(t *testing.T) {
 	e.s.mux.ServeHTTP(rr, req)
 	if rr.Code != http.StatusNotFound {
 		t.Fatalf("应 404, got %d", rr.Code)
+	}
+}
+
+func TestListReposBodyOmittedByDefault(t *testing.T) {
+	e := newEnv(t)
+	_ = e.st.AddRepo(store.Repo{FullName: "owner/repo"}, store.SourceManual, true)
+	repos, _ := e.st.ListRepos(store.RepoFilter{})
+	id := repos[0].ID
+	_ = e.st.SetLatestRelease(id, "v1.0.0", "https://x", "很长的更新日志", time.Now())
+
+	check := func(query string, wantBody bool) {
+		rr := httptest.NewRecorder()
+		e.s.mux.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/repos"+query, nil))
+		if rr.Code != http.StatusOK {
+			t.Fatalf("%s 应 200, got %d", query, rr.Code)
+		}
+		var got []store.Repo
+		if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil {
+			t.Fatalf("%s 解码失败: %v", query, err)
+		}
+		if len(got) != 1 || got[0].LatestTag != "v1.0.0" {
+			t.Fatalf("%s 摘要应保留版本缓存: %+v", query, got)
+		}
+		if wantBody {
+			if got[0].LatestReleaseBody != "很长的更新日志" {
+				t.Fatalf("%s 应返回正文, got %q", query, got[0].LatestReleaseBody)
+			}
+			return
+		}
+		if got[0].LatestReleaseBody != "" || strings.Contains(rr.Body.String(), "latest_release_body") {
+			t.Fatalf("%s 不应返回正文字段: %s", query, rr.Body.String())
+		}
+	}
+
+	// 默认省略正文，显式 body=0 保持兼容
+	check("", false)
+	check("?body=0", false)
+	// 需要完整正文时显式请求
+	check("?body=1", true)
+	check("?body=true", true)
+}
+
+func TestNotificationsLightListAndDetail(t *testing.T) {
+	e := newEnv(t)
+	_ = e.st.AddNotification(store.Notification{
+		FullName: "owner/repo", Tag: "v1.0.0", Status: "sent",
+		ReleaseBody:           "# 更新\n正文内容",
+		ReleaseBodyTranslated: "translated",
+	})
+	items, _ := e.st.ListNotifications(store.NotificationFilter{Limit: 1})
+	id := items[0].ID
+
+	rr := httptest.NewRecorder()
+	e.s.mux.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/notifications?light=1", nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("轻量列表应 200, got %d", rr.Code)
+	}
+	var views []notificationView
+	if err := json.Unmarshal(rr.Body.Bytes(), &views); err != nil {
+		t.Fatal(err)
+	}
+	if len(views) != 1 || views[0].FullName != "owner/repo" {
+		t.Fatalf("轻量列表元数据不符: %+v", views)
+	}
+	if views[0].ReleaseBody != "" || views[0].ReleaseBodyHTML != "" || views[0].ReleaseBodyTranslated != "" {
+		t.Fatalf("轻量列表不应包含正文或 HTML: %+v", views[0])
+	}
+
+	rr2 := httptest.NewRecorder()
+	e.s.mux.ServeHTTP(rr2, httptest.NewRequest(http.MethodGet, "/api/notifications/"+itoa(id), nil))
+	if rr2.Code != http.StatusOK {
+		t.Fatalf("详情应 200, got %d body=%s", rr2.Code, rr2.Body.String())
+	}
+	var detail notificationView
+	if err := json.Unmarshal(rr2.Body.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if detail.ReleaseBody == "" || !strings.Contains(detail.ReleaseBodyHTML, "<h1") {
+		t.Fatalf("详情应包含正文与渲染 HTML: %+v", detail)
+	}
+	if detail.ReleaseBodyTranslated != "translated" {
+		t.Fatalf("详情应包含译文: %+v", detail)
+	}
+
+	// 不存在的详情返回 404
+	rr3 := httptest.NewRecorder()
+	e.s.mux.ServeHTTP(rr3, httptest.NewRequest(http.MethodGet, "/api/notifications/999999", nil))
+	if rr3.Code != http.StatusNotFound {
+		t.Fatalf("不存在详情应 404, got %d", rr3.Code)
+	}
+}
+
+func TestRequestBodyLimit(t *testing.T) {
+	e := newEnv(t)
+	big := `{"github_token":"` + strings.Repeat("a", int(defaultJSONLimit)+16) + `"}`
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(big))
+	e.s.mux.ServeHTTP(rr, req)
+	if rr.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("超大请求体应 413, got %d body=%s", rr.Code, rr.Body.String())
 	}
 }

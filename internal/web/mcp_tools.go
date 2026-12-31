@@ -5,13 +5,13 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
 	"time"
 
 	"github.com/Felix2yu/chaxin/internal/githubx"
 	"github.com/Felix2yu/chaxin/internal/notifier"
 	"github.com/Felix2yu/chaxin/internal/store"
+	"github.com/Felix2yu/chaxin/internal/textutil"
 	"github.com/Felix2yu/chaxin/internal/translate"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -101,6 +101,7 @@ type reposListIn struct {
 func (s *Server) mcpReposList(_ context.Context, in reposListIn) (any, error) {
 	repos, err := s.store.ListRepos(store.RepoFilter{
 		Query: in.Query, Language: in.Language, Monitored: in.Monitored,
+		OmitBody: true,
 	})
 	if err != nil {
 		s.logger.Error("mcp repos_list 失败", "err", err)
@@ -124,16 +125,15 @@ type latestRelease struct {
 }
 
 func (s *Server) mcpReleasesLatest(_ context.Context, in releasesIn) (any, error) {
-	repos, err := s.store.ListRepos(store.RepoFilter{})
+	limit := clampInt(in.Limit, 30, 200)
+	// SQL 侧完成排序、条数与正文截断，避免加载全部仓库正文后再截断排序。
+	rows, total, err := s.store.ListLatestReleases(limit, 4000+1)
 	if err != nil {
 		s.logger.Error("mcp releases_latest 失败", "err", err)
 		return nil, errors.New("读取仓库列表失败")
 	}
-	released := make([]latestRelease, 0, len(repos))
-	for _, r := range repos {
-		if !r.Monitored || r.LatestTag == "" {
-			continue
-		}
+	released := make([]latestRelease, 0, len(rows))
+	for _, r := range rows {
 		body, truncated := truncateRunes(r.LatestReleaseBody, 4000)
 		released = append(released, latestRelease{
 			FullName:          r.FullName,
@@ -144,14 +144,6 @@ func (s *Server) mcpReleasesLatest(_ context.Context, in releasesIn) (any, error
 			LatestReleaseBody: body,
 			BodyTruncated:     truncated,
 		})
-	}
-	sort.SliceStable(released, func(i, j int) bool {
-		return released[i].LatestReleaseAt.After(released[j].LatestReleaseAt)
-	})
-	total := len(released)
-	limit := clampInt(in.Limit, 30, 200)
-	if len(released) > limit {
-		released = released[:limit]
 	}
 	return map[string]any{"items": released, "total": total}, nil
 }
@@ -180,6 +172,7 @@ type notificationBrief struct {
 func (s *Server) mcpNotificationsList(_ context.Context, in notificationsListIn) (any, error) {
 	items, err := s.store.ListNotifications(store.NotificationFilter{
 		Limit: clampInt(in.Limit, 50, 500), Query: in.Query, Status: in.Status,
+		BodyRunes: 2000 + 1,
 	})
 	if err != nil {
 		s.logger.Error("mcp notifications_list 失败", "err", err)
@@ -572,11 +565,7 @@ func clampInt(v, def, max int) int {
 
 // truncateRunes 按字符截断（不是按字节），返回截断后的文本与是否发生截断。
 func truncateRunes(s string, max int) (string, bool) {
-	runes := []rune(s)
-	if len(runes) <= max {
-		return s, false
-	}
-	return string(runes[:max]), true
+	return textutil.TruncateRunes(s, max)
 }
 
 func mcpBoolPtr(b bool) *bool { return &b }

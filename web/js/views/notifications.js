@@ -3,6 +3,9 @@
 import { api } from '../api.js';
 import { icon, escapeHtml, fmtFull, toast, debounce } from '../ui.js';
 
+const MAX_CACHE = 20;
+const MAX_DETAILS = 20;
+
 const state = {
   notifications: [],
   loading: true,
@@ -10,8 +13,27 @@ const state = {
   statusFilter: '',
   expanded: new Set(),
   translating: new Set(),
-  cache: new Map(), // id -> {html, text}
+  loadingDetail: new Set(),
+  cache: new Map(), // id -> {html, text}，翻译结果缓存（有界）
+  details: new Map(), // id -> 完整通知详情（含正文与 HTML），仅展开时按需加载
 };
+
+// 视图代际：路由切换后递增，过期的异步响应不再写回模块状态。
+let generation = 0;
+
+function cacheSet(map, key, value) {
+  map.set(key, value);
+  while (map.size > MAX_CACHE) map.delete(map.keys().next().value);
+}
+
+function cacheDetail(id, detail) {
+  state.details.set(id, detail);
+  while (state.details.size > MAX_DETAILS) {
+    const oldest = state.details.keys().next().value;
+    state.details.delete(oldest);
+    state.expanded.delete(oldest);
+  }
+}
 
 function statusBadge(status) {
   if (status === 'sent')
@@ -21,18 +43,25 @@ function statusBadge(status) {
   return `<span class="badge badge--muted">${escapeHtml(status)}</span>`;
 }
 
+function detailOf(n) {
+  return state.details.get(n.id) || null;
+}
+
 function translatedHtml(n) {
   const c = state.cache.get(n.id);
   if (c && c.html) return c.html;
-  return n.release_body_translated_html || '';
+  const d = detailOf(n);
+  return (d && d.release_body_translated_html) || n.release_body_translated_html || '';
 }
 
 function itemHtml(n) {
   const open = state.expanded.has(n.id);
-  const cached = state.cache.has(n.id);
+  const detail = detailOf(n);
   const translating = state.translating.has(n.id);
+  const cached = state.cache.has(n.id);
   const tHtml = translatedHtml(n);
   const hasTrans = !!tHtml;
+  const body = detail ? detail.release_body || n.release_body : n.release_body;
 
   const errorBlock = n.error
     ? `<div class="verify verify--err" style="margin-bottom:12px"><strong>错误信息</strong><div style="margin-top:4px">${escapeHtml(
@@ -47,11 +76,15 @@ function itemHtml(n) {
        </div>`
     : '';
 
-  const originalBlock = n.release_body_html
-    ? `<div class="md">${n.release_body_html}</div>`
+  const originalBlock = !detail
+    ? `<p style="color:var(--text-muted);font-style:italic">${
+        state.loadingDetail.has(n.id) ? '正在加载更新日志…' : '展开后加载更新日志'
+      }</p>`
+    : detail.release_body_html
+    ? `<div class="md">${detail.release_body_html}</div>`
     : '<p style="color:var(--text-muted);font-style:italic">无 Release Notes</p>';
 
-  const translateBtn = n.release_body
+  const translateBtn = body
     ? `<button class="panel__link" data-action="translate" data-id="${n.id}" ${
         translating || cached ? 'disabled' : ''
       } style="border:none;background:none;cursor:pointer">${
@@ -158,17 +191,22 @@ function shell() {
 const doSearch = debounce(() => updateList(), 350);
 
 async function updateList() {
+  const gen = generation;
   state.loading = true;
   renderList();
   try {
-    const params = { limit: 200 };
+    const params = { limit: 200, light: true };
     if (state.search) params.query = state.search;
     if (state.statusFilter) params.status = state.statusFilter;
-    state.notifications = await api.listNotifications(params);
+    const items = await api.listNotifications(params);
+    if (gen !== generation) return;
+    state.notifications = items;
   } catch (e) {
+    if (gen !== generation) return;
     toast(e.message || '加载失败', 'error');
     state.notifications = [];
   } finally {
+    if (gen !== generation) return;
     state.loading = false;
     renderList();
   }
@@ -181,23 +219,55 @@ function renderList() {
   if (count) count.textContent = `共 ${state.notifications.length} 条记录`;
 }
 
+async function loadDetail(id) {
+  if (state.details.has(id) || state.loadingDetail.has(id)) return;
+  const gen = generation;
+  state.loadingDetail.add(id);
+  renderList();
+  try {
+    const detail = await api.getNotification(id);
+    if (gen !== generation) return;
+    if (!state.notifications.some((x) => x.id === id)) return;
+    cacheDetail(id, detail);
+  } catch (e) {
+    if (gen !== generation) return;
+    state.expanded.delete(id);
+    toast(e.message || '加载详情失败', 'error');
+  } finally {
+    if (gen !== generation) return;
+    state.loadingDetail.delete(id);
+    renderList();
+  }
+}
+
 function toggle(id) {
-  if (state.expanded.has(id)) state.expanded.delete(id);
-  else state.expanded.add(id);
+  if (state.expanded.has(id)) {
+    state.expanded.delete(id);
+    state.details.delete(id);
+  } else {
+    state.expanded.add(id);
+    if (!state.details.has(id)) loadDetail(id);
+  }
   renderList();
 }
 
 async function doTranslate(id) {
   const n = state.notifications.find((x) => x.id === id);
-  if (!n || !n.release_body || state.translating.has(id)) return;
+  const detail = n ? detailOf(n) : null;
+  const body = (detail && detail.release_body) || (n && n.release_body);
+  if (!body || state.translating.has(id)) return;
+  const gen = generation;
   state.translating.add(id);
   renderList();
   try {
-    const res = await api.translate(n.release_body, 'zh');
-    state.cache.set(id, { html: res.html, text: res.text });
+    const res = await api.translate(body, 'zh');
+    if (gen !== generation) return;
+    cacheSet(state.cache, id, { html: res.html, text: res.text });
   } catch (e) {
+    if (gen !== generation) return;
     toast(e.message || '翻译失败', 'error');
   } finally {
+    if (gen !== generation) return;
     state.translating.delete(id);
     renderList();
   }
@@ -236,6 +306,7 @@ function onInput(e) {
 let root = null;
 
 export function render(container) {
+  generation++;
   root = container;
   container.innerHTML = shell();
   const statusSel = document.getElementById('notif-status');
@@ -246,6 +317,14 @@ export function render(container) {
 }
 
 export function cleanup() {
+  generation++;
+  state.notifications = [];
+  state.expanded.clear();
+  state.translating.clear();
+  state.loadingDetail.clear();
+  state.cache.clear();
+  state.details.clear();
+  state.loading = true;
   if (root) {
     root.removeEventListener('click', onClick);
     root.removeEventListener('input', onInput);
